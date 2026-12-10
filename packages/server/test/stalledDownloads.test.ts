@@ -56,7 +56,9 @@ async function slowDownloadSetup() {
       if (!response.ok) throw new Error(text);
       return text;
     });
-  return { engine, ids, heldTransactions, push };
+  /** Connections the engine has taken from its pool and not given back. */
+  const checkedOut = () => small.totalCount - small.idleCount;
+  return { engine, ids, heldTransactions, checkedOut, push };
 }
 
 /** Rejects when `work` takes longer than `ms`. */
@@ -91,6 +93,70 @@ describePg("downloads a device reads slowly or abandons", () => {
     await within(5000, push((request) => fetch(request), base));
     await within(5000, fetch(`${base}/pull`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ protocol: 3, clientId: "puller", since: "0" }) }).then((response) => response.text()));
     expect(warnings).not.toContain("MaxListenersExceededWarning");
+  });
+
+  it("hold no connection when they are pulls the device never reads on: other requests on a pool of three still answer", async () => {
+    const { engine, ids, heldTransactions, checkedOut, push } = await slowDownloadSetup();
+    const handler = createFetchHandler(engine, { session: () => ({ viewer: ids.alice }) });
+    const base = "http://app.test/api/sync";
+    await push(handler, base);
+    const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
+    for (let index = 0; index < 3; index++) {
+      const response = await handler(
+        new Request(`${base}/pull`, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...clientHeaders({ schema: engine.schema.id, clientId: `stalled-${index}` }) },
+          body: JSON.stringify({ sinceSyncId: "0", knownTokens: [] }),
+        }),
+      );
+      const reader = response.body!.getReader();
+      await reader.read();
+      readers.push(reader);
+    }
+    cleanups.push(() => readers.forEach((reader) => void reader.cancel().catch(() => {})));
+    expect(checkedOut()).toBe(0);
+    expect(await heldTransactions()).toBe(0);
+    await within(5000, push(handler, base));
+  });
+
+  it("are cancelled at once when the device left while its response was prepared, not at the idle timeout (Node server)", async () => {
+    const { engine, ids, checkedOut } = await slowDownloadSetup();
+    let openGate!: () => void;
+    const gate = new Promise<void>((resolve) => (openGate = resolve));
+    let started!: () => void;
+    const pullStarted = new Promise<void>((resolve) => (started = resolve));
+    let ended!: () => void;
+    const pullEnded = new Promise<void>((resolve) => (ended = resolve));
+    const pull = engine.pull.bind(engine);
+    // The pull's first message waits until the device is gone, as a slow pull does when the device reloads meanwhile.
+    engine.pull = async function* (input) {
+      try {
+        for await (const message of pull(input)) {
+          started();
+          await gate;
+          yield message;
+        }
+      } finally {
+        ended();
+      }
+    };
+    const sync = createSyncServer(engine, { session: () => ({ viewer: ids.alice }), start: false });
+    const server = createServer();
+    sync.attach(server);
+    server.on("request", (_request, response) => response.on("close", openGate));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    cleanups.push(() => sync.close());
+    const request = httpRequest(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/sync/pull`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...clientHeaders({ schema: engine.schema.id, clientId: "leaving" }) },
+    });
+    request.on("error", () => {});
+    request.end(JSON.stringify({ sinceSyncId: "0", knownTokens: [] }));
+    await within(5000, pullStarted);
+    request.destroy();
+    await within(2000, pullEnded);
+    expect(checkedOut()).toBe(0);
   });
 
   it("hold no connection through the fetch handler either, and end once the device took nothing for the idle timeout", async () => {

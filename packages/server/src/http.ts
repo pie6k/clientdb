@@ -174,7 +174,10 @@ async function sendFetchResponse(res: ServerResponse, response: Response) {
     return;
   }
   const reader = response.body.getReader();
-  res.on("close", () => void reader.cancel().catch(() => {}));
+  const cancel = () => void reader.cancel().catch(() => {});
+  // A device that went away while the response was prepared closed it already: "close" has fired and won't again.
+  if (res.destroyed) return cancel();
+  res.on("close", cancel);
   for (;;) {
     const { done, value } = await reader.read();
     if (done || res.destroyed) break;

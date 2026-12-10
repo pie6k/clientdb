@@ -2198,71 +2198,66 @@ export class SyncEngine<S extends AnySchema = AnySchema> {
       if (!result.ok) rejected.push(result.rejection);
     }
     if (input.sequenceInline !== false) await this.sequenceNow();
-    const client = await this.pool.connect();
-    let committed = false;
-    try {
-      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-      await client.query(`SELECT set_config('clientdb.tenant', $1, true)`, [this.tenantScope(input.session.tenant)]);
-      const { head, position, problem } = await this.readStart(client, since);
-      if (problem || since === null) {
-        await client.query("COMMIT");
-        committed = true;
-        yield { type: problem?.kind ?? "reset", reason: problem?.reason ?? "" };
-        return;
-      }
-      const { tokens, qualified } = await this.heldTokens(input.session, client, head);
-      // Without tokens: the client gets changes to its own (`knownTokens`) as actions. Sent after the commit, like the
-      // rest: a client that stops reading never holds the transaction.
-      const meta = this.meta(input.session, position, null, input.planHash, input.manifest, input.bodyLimit);
-      const state: StreamState = {
-        tenantId: input.session.tenant,
-        viewerId: input.session.viewer,
-        clientIds,
-        walk: new Set(input.knownTokens),
-        interest: input.interest ? new Set(input.interest) : null,
-        models: this.sharedModels(input.manifest),
-        planHash: input.planHash ?? null,
-        qualified: qualifiedByToken(qualified),
-      };
-      const { actions, confirmed } = await this.catchUp(client, input.session, state, since.position, head, tokens);
-      const pending = [...(input.pending ?? []), ...(input.transactions ?? []).map((tx) => tx.clientTransactionId)];
-      if (pending.length) {
-        // Applied and drained (its confirmation marker is no longer queued): its effects are at or below head.
-        const done = await client.query(
-          `SELECT t.client_transaction_id FROM clientdb.transactions t WHERE t.tenant_id = $1 AND t.client_id = ANY($2) AND t.client_transaction_id = ANY($3)
-           AND NOT EXISTS (SELECT 1 FROM clientdb.changes c WHERE c.client_id = t.client_id AND c.client_transaction_id = t.client_transaction_id)`,
-          [input.session.tenant, [...clientIds], pending],
-        );
-        for (const row of done.rows) if (!confirmed.includes(row.client_transaction_id)) confirmed.push(row.client_transaction_id);
-      }
-      const replays: ReplayResult[] = [];
-      for (const replay of input.replays ?? []) {
-        if (replay.sinceStamp >= head) {
-          replays.push({ id: replay.id, stamp: head, actions: [] });
-          continue;
+    // Everything is read before the first message, and the connection goes back to the pool before anything is sent:
+    // a device that reads slowly, or vanishes without closing, holds no connection and no open transaction.
+    const read = await this.withTenant(
+      input.session.tenant,
+      async (client) => {
+        const { head, position, problem } = await this.readStart(client, since);
+        if (problem || since === null) return { problem: { kind: problem?.kind ?? ("reset" as const), reason: problem?.reason ?? "" } };
+        const { tokens, qualified } = await this.heldTokens(input.session, client, head);
+        // Without tokens: the client gets changes to its own (`knownTokens`) as actions.
+        const state: StreamState = {
+          tenantId: input.session.tenant,
+          viewerId: input.session.viewer,
+          clientIds,
+          walk: new Set(input.knownTokens),
+          interest: input.interest ? new Set(input.interest) : null,
+          models: this.sharedModels(input.manifest),
+          planHash: input.planHash ?? null,
+          qualified: qualifiedByToken(qualified),
+        };
+        const { actions, confirmed } = await this.catchUp(client, input.session, state, since.position, head, tokens);
+        const pending = [...(input.pending ?? []), ...(input.transactions ?? []).map((tx) => tx.clientTransactionId)];
+        if (pending.length) {
+          // Applied and drained (its confirmation marker is no longer queued): its effects are at or below head.
+          const done = await client.query(
+            `SELECT t.client_transaction_id FROM clientdb.transactions t WHERE t.tenant_id = $1 AND t.client_id = ANY($2) AND t.client_transaction_id = ANY($3)
+             AND NOT EXISTS (SELECT 1 FROM clientdb.changes c WHERE c.client_id = t.client_id AND c.client_transaction_id = t.client_transaction_id)`,
+            [input.session.tenant, [...clientIds], pending],
+          );
+          for (const row of done.rows) if (!confirmed.includes(row.client_transaction_id)) confirmed.push(row.client_transaction_id);
         }
-        const oldest = (await client.query(`SELECT min(position) AS oldest FROM clientdb.log`)).rows[0].oldest;
-        if (oldest === null || Number(oldest) > replay.sinceStamp + 1) {
-          replays.push({ id: replay.id, stamp: head, actions: null });
-          continue;
+        const replays: ReplayResult[] = [];
+        for (const replay of input.replays ?? []) {
+          if (replay.sinceStamp >= head) {
+            replays.push({ id: replay.id, stamp: head, actions: [] });
+            continue;
+          }
+          const oldest = (await client.query(`SELECT min(position) AS oldest FROM clientdb.log`)).rows[0].oldest;
+          if (oldest === null || Number(oldest) > replay.sinceStamp + 1) {
+            replays.push({ id: replay.id, stamp: head, actions: null });
+            continue;
+          }
+          const replayState: StreamState = { ...state, walk: new Set(replay.tokens), interest: new Set(replay.addresses), planHash: this.plan.hash, qualified: qualifiedByToken(qualified) };
+          const out: Delivered = { actions: [], confirmed: [] };
+          deliver(this.schema, this.plan, await this.logRange(client, input.session.tenant, replay.sinceStamp, head), replayState, out);
+          replays.push({ id: replay.id, stamp: head, actions: out.actions });
         }
-        const replayState: StreamState = { ...state, walk: new Set(replay.tokens), interest: new Set(replay.addresses), planHash: this.plan.hash, qualified: qualifiedByToken(qualified) };
-        const out: Delivered = { actions: [], confirmed: [] };
-        deliver(this.schema, this.plan, await this.logRange(client, input.session.tenant, replay.sinceStamp, head), replayState, out);
-        replays.push({ id: replay.id, stamp: head, actions: out.actions });
-      }
-      await client.query("COMMIT");
-      committed = true;
-      yield meta;
-      const size = input.chunkSize ?? 1000;
-      for (let i = 0; i < actions.length; i += size) yield { type: "actions", actions: actions.slice(i, i + size) };
-      for (const replay of replays) yield { type: "replay", ...replay };
-      yield { type: "end", syncId: position, confirmed: confirmed.filter((id) => !rejected.some((r) => r.clientTransactionId === id)), rejected };
-    } finally {
-      // Also when the consumer stops reading: a closed response ends the generator at a `yield`, mid-transaction.
-      if (!committed) await client.query("ROLLBACK").catch(() => {});
-      client.release();
+        return { position, actions, confirmed, replays };
+      },
+      "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+    );
+    if (read.problem) {
+      yield { type: read.problem.kind, reason: read.problem.reason };
+      return;
     }
+    const { position, actions, confirmed, replays } = read;
+    yield this.meta(input.session, position, null, input.planHash, input.manifest, input.bodyLimit);
+    const size = input.chunkSize ?? 1000;
+    for (let i = 0; i < actions.length; i += size) yield { type: "actions", actions: actions.slice(i, i + size) };
+    for (const replay of replays) yield { type: "replay", ...replay };
+    yield { type: "end", syncId: position, confirmed: confirmed.filter((id) => !rejected.some((r) => r.clientTransactionId === id)), rejected };
   }
 
   /** HTTP push: applies transactions (idempotent per client and transaction id), then drains inline. */
