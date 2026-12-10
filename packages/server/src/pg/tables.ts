@@ -260,6 +260,16 @@ export interface ExternalMapping {
 }
 
 const isWallTime = (sqlType: string) => /^timestamp(\(\d+\))?$/.test(sqlType);
+const isTimeOfDay = (sqlType: string) => /^time(tz)?(\(\d+\))?$/.test(sqlType);
+
+/** `time`/`timetz` text (`08:30:00.123`, `08:30:00+05:30:15`) as its instant on 1970-01-01, a time without zone in UTC. */
+function timeOfDay(text: string): number {
+  const match = /^(\d\d):(\d\d):(\d\d)(\.\d+)?(?:([+-])(\d\d)(?::?(\d\d))?(?::(\d\d))?)?$/.exec(text);
+  if (!match) return NaN;
+  const [, h, m, s, fraction, sign, oh, om, os] = match;
+  const offset = sign ? (sign === "-" ? -1 : 1) * (Number(oh) * 3600 + Number(om ?? 0) * 60 + Number(os ?? 0)) : 0;
+  return Math.round((Number(h) * 3600 + Number(m) * 60 + Number(s) + Number(fraction ?? 0) - offset) * 1000);
+}
 
 class ExternalModelSql implements ModelSql {
   readonly table: string;
@@ -287,7 +297,11 @@ class ExternalModelSql implements ModelSql {
     if (field === "id" && !("id" in this.mapped.columns)) return value;
     const conversion = this.columnOf(field).conversion;
     if (value === null || value === undefined) return null;
-    if (conversion === "timestamp") return new Date(value as number).toISOString();
+    if (conversion === "timestamp") {
+      const iso = new Date(value as number).toISOString();
+      // `time` and `timetz` don't take a date: the UTC time of day (`08:30:00.000Z`).
+      return isTimeOfDay(this.columnOf(field).sqlType) ? iso.slice(11) : iso;
+    }
     if (conversion === "json") return JSON.stringify(value);
     if (conversion === "bigint") return String(value);
     return value;
@@ -309,8 +323,9 @@ class ExternalModelSql implements ModelSql {
   }
   selectList(alias: string) {
     // pg reads `timestamp without time zone` and `date` in the process time zone; Prisma stores UTC wall time there,
-    // and a date is its UTC midnight (as `to_jsonb` and Prisma read it). Decimals are read as text, exactly as stored
-    // ("49.00"), whichever driver runs the query (Prisma's adapters read numbers).
+    // and a date is its UTC midnight (as `to_jsonb` and Prisma read it). pg reads `time` and `timetz` as text: they are
+    // read as their instant on 1970-01-01, a time without zone in UTC (as Prisma reads it). Decimals are read as text,
+    // exactly as stored ("49.00"), whichever driver runs the query (Prisma's adapters read numbers).
     const fields = Object.keys(this.mapped.columns).map((field) => {
       const mapped = this.mapped.columns[field]!;
       const column = `${alias}.${quote(mapped.column)}`;
@@ -318,9 +333,13 @@ class ExternalModelSql implements ModelSql {
         ? `(${column} AT TIME ZONE 'UTC')`
         : mapped.sqlType === "date"
           ? `(${column}::timestamp AT TIME ZONE 'UTC')`
-          : mapped.conversion === "decimal"
-            ? `${column}::text`
-            : column;
+          : mapped.conversion === "timestamp" && isTimeOfDay(mapped.sqlType)
+            ? /^timetz/.test(mapped.sqlType)
+              ? `(DATE '1970-01-01' + ${column})`
+              : `((DATE '1970-01-01' + ${column}) AT TIME ZONE 'UTC')`
+            : mapped.conversion === "decimal"
+              ? `${column}::text`
+              : column;
       return `${read} AS ${quote(field)}`;
     });
     if (!("id" in this.mapped.columns)) fields.push(`${this.id(alias)} AS "id"`);
@@ -333,6 +352,7 @@ class ExternalModelSql implements ModelSql {
     if (conversion === "timestamp") {
       if (value instanceof Date) return value.getTime();
       const text = String(value);
+      if (fromJson && column && isTimeOfDay(column.sqlType)) return timeOfDay(text);
       // `to_jsonb` writes wall-time timestamps without a zone; they hold UTC.
       return new Date(fromJson && column && isWallTime(column.sqlType) && !/[zZ]|[+-]\d\d:?\d\d$/.test(text) ? `${text}Z` : text).getTime();
     }

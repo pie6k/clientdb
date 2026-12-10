@@ -116,7 +116,7 @@ A column whose name contains `token`, `secret`, `hash`, `password`, `salt` or `k
 | `String`, `String @db.Uuid` | `t.string()`, `t.uuid()` |
 | `Int`, `Float`, `BigInt` | `t.number()` (BigInt is exact up to 2^53) |
 | `Decimal` | `t.decimal()`: exact, sent and typed as a string such as `"49.00"` |
-| `DateTime` | `t.timestamp()`: milliseconds since 1970. A `timestamp` column without time zone is read as UTC, as Prisma writes it, and a `@db.Date` as its UTC midnight, whatever the server's time zone |
+| `DateTime` | `t.timestamp()`: milliseconds since 1970. A `timestamp` column without time zone is read as UTC, as Prisma writes it, a `@db.Date` as its UTC midnight, and a `@db.Time` or `@db.Timetz` as that time on 1970-01-01 (UTC for `@db.Time`), whatever the server's time zone. Writes to a `@db.Time` keep the UTC time of day |
 | `Boolean`, `Json` | `t.boolean()`, `t.json()` |
 | enums | `t.enum([…])` |
 | `String[]` and other lists | arrays (a `json` field) |
