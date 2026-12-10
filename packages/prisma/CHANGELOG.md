@@ -1,5 +1,13 @@
 # @clientdb/prisma
 
+## 0.9.1
+
+### Patch Changes
+
+- Updated dependencies [4a78f9d]
+  - @clientdb/server@0.9.1
+  - @clientdb/schema@0.9.1
+
 ## 0.9.0
 
 ### Patch Changes
