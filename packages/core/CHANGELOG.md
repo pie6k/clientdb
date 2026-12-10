@@ -1,5 +1,61 @@
 # @clientdb/core
 
+## 0.9.0
+
+### Minor Changes
+
+- 85d1fdb: Protocol 4: `POST /push` and `GET /partial` are gone.
+  
+  - Writes go up in a pull's `transactions` (the client always sent them there) or on the WebSocket. `PushRequestBody` is no longer exported. `engine.push()` stays for server code.
+  - Lazy loads are `POST /partial { loads }` only.
+  - Any other route or method answers 404 `NotFound`.
+- 85d1fdb: Protocol 4: one error shape, and WebSocket close codes that mirror HTTP statuses.
+  
+  - Every refusal is `{ type: "error", code, message }` (plus `permission` for `NotAllowed`), on HTTP, in streams, on the WebSocket and on refused upgrades. Bodies too large or not JSON, unknown routes and server failures no longer answer `{ error }`.
+  - New codes: `BadRequest` (400, also 413 and 415), `NotFound` (404, unknown endpoints and methods) and `Internal` (500). Malformed requests that were `Validation` are `BadRequest` (`Validation` stays a rejection code for transactions); the WebSocket's `BadMessage` is `BadRequest` too. `ERROR_STATUS` maps each code to its status.
+  - Close codes are 4000 + the HTTP status of the error: 4401 `Unauthorized`, 4403 `NotAllowed`, 4409 `ProtocolMismatch` (an old client's `hello` now closes with it), 4412 `SchemaUnknown`. Plus 4205 after `revalidate` or `reset`, and 4300 when the client's requests resolve another session than its socket's (was 4409). `CLOSE_CODES` names them; the client decides by the code alone.
+  - A pull that carries transactions now reads its first line before answering, so a database failure while applying them is a 503 `Unavailable` rather than a stream that breaks after 200.
+- 85d1fdb: Protocol 4: requests describe the client in headers named after the WebSocket `hello`'s fields.
+  
+  - Every HTTP request sends `ClientDB-Protocol: 4`; `ClientDB-Schema` and `ClientDB-Client-Id` go on every request but `/token` and `/schema`, and `ClientDB-Plan-Hash` once the client holds an access plan. A request without the protocol header, or naming another version, gets 409 `ProtocolMismatch`; one without the schema or client id, 400 `BadRequest`.
+  - Bodies carry only what the request asks: `protocol`, `clientId` and `planHash` are gone from pull, partial, revalidate and force-sync bodies, and `planHash` from the bootstrap query. Every request now names the client, so a request whose session differs from its open socket's always closes that socket.
+  - `clientHeaders({ schema, clientId, planHash })` from `@clientdb/core` builds the headers for custom clients and tests; CORS preflights allow them.
+  - Breaking: a client of another protocol version gets one `ProtocolMismatch` and must reload. There is no compatibility shim.
+- 85d1fdb: Protocol 4: one name per concept on the wire.
+  
+  - Every message, action, operation and access-plan atom and condition is tagged `type` (messages used `t`).
+  - Fields holding a sync id end in `syncId`, and bare log numbers are stamps: `since` is `sinceSyncId` (pulls and the WebSocket `hello`, whose stream fields are the `StreamStart` type, replacing `Hello`), a transaction's `base` is `baseSyncId`, `Replay.since` is `sinceStamp`, and a replay answer's `through` is `stamp`. `interestChange.base` is `baseHash`.
+  - `meta` no longer carries `protocol` (the header says it).
+  - Breaking: transactions stored in IndexedDB by an earlier version lose their `base` (they are resent as first attempts).
+- 85d1fdb: Protocol 4: every read answer carries the access plan when the client's differs, and the server announces its limits.
+  
+  - Bootstrap `meta`, `POST /partial`, `/query`, `/revalidate` and `/force-sync` answers carry `plan` unless `ClientDB-Plan-Hash` names the server's; the client keeps it, so a load computed under a new plan no longer needs another round trip.
+  - `meta` and the WebSocket `hello` carry `limits: { loads, forceSyncIds, bodyBytes }` (1,000, 100 and the server's `bodyLimit`). Clients split partial loads and force syncs by them and merge the answers; a request over a limit is refused with `BadRequest`.
+- 85d1fdb: Protocol 4: what a peer does with what it doesn't know is part of the spec, so additive changes need no version bump.
+  
+  - Unknown fields are ignored.
+  - An action of an unknown type is dropped, and the client revalidates everything it holds.
+  - A message of an unknown type, or an error of an unknown code, means the peer speaks another version: the client stops as outdated (`ProtocolMismatch`), and the server answers an unknown WebSocket message with a `ProtocolMismatch` error and close code 4409.
+  - `spec/hashes.json` (replacing `spec/schema-ids.json`) lists schema ids, interest hashes, row encodings and revalidation digests; the TypeScript and Swift tests check every one.
+- fd66d17: One schema id per request replaces per-model hashes (wire protocol 4).
+  
+  - **Every request names the client's schema by one id:** the `ClientDB-Schema` header on HTTP, and `schema` in the WebSocket `hello`. The id is the first 32 hex digits of the SHA-256 of the schema's manifest (each synced model with its hash), so URLs stay short however many models there are. `schema.id`, `schema.manifest` and `schemaIdOf(manifest)` come from `@clientdb/schema`, and `spec/hashes.json` lists ids for other implementations to check.
+  - **Each release records its manifest:** setup and startup write it to `clientdb.schemas` (storage version 3, created by setup). Any release's server resolves a client's id to the models whose hash it shares with them.
+    - Only those models' rows reach the client, on every endpoint.
+    - Writes to other models are refused with `SchemaOutdated`.
+  - **Unknown ids:** an id the server doesn't know (a newer client mid-deploy) is answered `SchemaUnknown`, HTTP 412 or WebSocket close code 4412. The client registers its manifest once with `POST /schema` and retries. The server computes the id from the manifest itself, so a client can't register models under another schema's id.
+  - **The server decides compatibility:** `meta` and the WebSocket `hello` carry `schema` (the server's id) and `compatibility` (`current`, `updateAvailable` or `reloadRequired`). `db.$version` reads it. The client no longer compares hashes, and `schemaVersion()` is gone from `@clientdb/core`; `schemaCompatibility(client, server, plan)` is what the server uses.
+  - **Breaking:**
+    - protocol 4: requests name the protocol in `ClientDB-Protocol`, so 0.8 clients, which don't, get 409 `ProtocolMismatch`, stop syncing with `$status` `"outdated"` (0.8 calls no `onReloadRequired` for it), and need one reload;
+    - `SchemaOutdatedError`'s fields are `serverSchema` and `clientSchema`;
+    - `$version` is typed `SchemaCompatibility`;
+    - Swift: `db.version` is a `SchemaCompatibility`, and `schemaVersion(…)` and `Schema.syncedModelHashes` are replaced by `Schema.id` and `Schema.manifest`.
+
+### Patch Changes
+
+- Updated dependencies [fd66d17]
+  - @clientdb/schema@0.9.0
+
 ## 0.8.1
 
 ### Patch Changes
