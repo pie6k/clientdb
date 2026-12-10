@@ -228,7 +228,7 @@ export interface DatabaseApi<S extends AnySchema, M = {}> {
   $close(): Promise<void>;
   /**
    * Deletes local data and pending writes (call it on sign-out), in every tab sharing the storage. The client
-   * starts again, empty, on next use.
+   * starts again, empty, on next use, once storage is cleared; nothing it was still receiving reaches it.
    */
   $clear(): Promise<void>;
   /** Sends queued transactions now instead of at the end of the current microtask. */
@@ -543,15 +543,15 @@ class HttpTransport {
   }
 
   /** `models`: only these of the models `load` holds whole (`"lazy"`: no rows at all, meta only). */
-  bootstrap(options: { models?: readonly string[]; load: LoadMode }) {
+  bootstrap(options: { models?: readonly string[]; load: LoadMode; signal?: AbortSignal }) {
     const params: Record<string, string> = {};
     if (options.models) params.models = options.models.join(",");
     if (options.load !== "schema") params.load = options.load;
-    return this.stream("/bootstrap", {}, params);
+    return this.stream("/bootstrap", options.signal ? { signal: options.signal } : {}, params);
   }
 
-  pull(body: PullRequest) {
-    return this.stream("/pull", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  pull(body: PullRequest, signal?: AbortSignal) {
+    return this.stream("/pull", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), ...(signal ? { signal } : {}) });
   }
 
   /**
@@ -660,11 +660,14 @@ interface DriverHost {
   report(error: unknown): void;
   /** Another tab signs out: drop this driver and the view's data. */
   clearedElsewhere(): void;
-  /** Resolves once another tab's sign-out finished clearing storage. */
+  /** Resolves once a sign-out (`$clear()` in this tab or another) finished clearing storage: a driver loads after it. */
   readonly cleared: Promise<void>;
 }
 
 const SESSION_RECONNECT_MS = 10_000;
+
+/** The driver was closed (`$close()`, `$clear()`): what it was doing stops before it reaches the view or storage. */
+class DriverClosed extends Error {}
 
 function createDriver(host: DriverHost): Driver {
   const { view, http, storage, options } = host;
@@ -689,7 +692,15 @@ function createDriver(host: DriverHost): Driver {
   let started = false;
   let status: SyncStatus = "idle";
   let role: "leader" | "follower" = multiTab ? "follower" : "leader";
+  /**
+   * Once closed, nothing this driver still receives (a pull or bootstrap in flight, a socket message, a storage read)
+   * reaches the view or storage: after `$clear()` it would bring back the previous viewer's data.
+   */
   let closed = false;
+  const requests = new AbortController();
+  function ensureOpen() {
+    if (closed) throw new DriverClosed();
+  }
   /** An outdated client or a refused session: no retries until something starts syncing again. */
   let stopped = false;
   let offline = false;
@@ -743,7 +754,9 @@ function createDriver(host: DriverHost): Driver {
   let firstSentOnSocket: FirstSent = { own: [], others: [] };
   /** Eager models whose stored rows were dropped: the leader fetches them before resuming, retrying until it succeeds. */
   let staleModels: readonly string[] = [];
-  const report = host.report;
+  const report = (error: unknown) => {
+    if (!closed) host.report(error);
+  };
 
   function setStatus(next: SyncStatus) {
     status = next;
@@ -756,12 +769,14 @@ function createDriver(host: DriverHost): Driver {
    * memory and on disk) and `ViewerChanged` asks the caller to start over with a bootstrap.
    */
   async function verifiedSession(session: SessionState, midStream: boolean) {
+    ensureOpen();
     const previous: SessionViewer | undefined = storedSession !== undefined ? storedSession.viewer : view.viewer;
     if (previous !== undefined && !sameViewer(previous, session.viewer)) {
       view.clear();
       journaled.clear();
       replays.clear();
       await storage?.clear();
+      ensureOpen();
       channel?.postMessage({ t: "reset" } satisfies TabMessage);
       storedSession = undefined;
       if (midStream) {
@@ -783,11 +798,13 @@ function createDriver(host: DriverHost): Driver {
    */
   async function outgoing(): Promise<{ transactions: WireTransaction[]; firstSent: FirstSent }> {
     const stored = storage && multiTab ? await storage.outbox() : [];
+    ensureOpen();
     const storedBases = new Map(stored.flatMap((tx) => (tx.baseSyncId === undefined ? [] : [[tx.clientTransactionId, tx.baseSyncId] as const])));
     const own = view.stampOutbox(storedBases);
     // Taken with the stamping: a transaction made while the bases are journaled has none, and goes with the next send.
     const mine = view.unconfirmed();
     await journal();
+    ensureOpen();
     const ids = new Set(mine.map((tx) => tx.clientTransactionId));
     const syncId = view.replica.syncId;
     const others = stored.filter((tx) => !ids.has(tx.clientTransactionId));
@@ -845,6 +862,7 @@ function createDriver(host: DriverHost): Driver {
   }
 
   function onServerPacket(received: SyncPacket) {
+    ensureOpen();
     const packet = withKnownActions(received);
     view.receive(packet);
     channel?.postMessage({ t: "packet", packet } satisfies TabMessage);
@@ -878,6 +896,7 @@ function createDriver(host: DriverHost): Driver {
 
   /** A replay's answer: this tab's applies here, another tab's goes to it. */
   function onReplay(received: ReplayResult) {
+    ensureOpen();
     if (!replays.delete(received.id) && role === "leader") return;
     const result = received.actions ? withKnownActions(received) : received;
     const prefix = `${tabId}:`;
@@ -912,10 +931,12 @@ function createDriver(host: DriverHost): Driver {
 
   /** A full bootstrap, or a refetch of `models`. A lazy client gets only the session's meta (tokens, plan, sync id, viewer). */
   async function bootstrap(models?: readonly string[]) {
+    ensureOpen();
     setStatus("bootstrapping");
     let syncId: string | null = null;
     let ended = false;
-    for await (const message of await http.bootstrap({ models, load })) {
+    for await (const message of await http.bootstrap({ models, load, signal: requests.signal })) {
+      ensureOpen();
       if (message.type === "meta") {
         await verifiedSession(sessionOf(message), false);
         if (models) continue;
@@ -1037,7 +1058,8 @@ function createDriver(host: DriverHost): Driver {
         clientIds: [...new Set(transactions.map((tx) => tx.clientId).filter((id) => id !== own))],
         pending: transactions.map((tx) => tx.clientTransactionId),
         transactions,
-      })) {
+      }, requests.signal)) {
+        ensureOpen();
         if (message.type === "interestUnknown") {
           sentInterest = null;
           return pullOnce();
@@ -1105,6 +1127,8 @@ function createDriver(host: DriverHost): Driver {
         if (!realtime || status !== "online") setStatus("online");
         ready.resolve();
       } catch (error) {
+        // Closed meanwhile (`$close()`, `$clear()`): the pull was cancelled, which callers of `sync()` don't wait for.
+        if (closed) return;
         failed(error);
         throw error;
       }
@@ -1234,7 +1258,9 @@ function createDriver(host: DriverHost): Driver {
     setStatus("connecting");
     if (schemaRegistration) await schemaRegistration;
     const WS = options.WebSocket ?? globalThis.WebSocket;
-    const ws = new WS(await http.liveUrl());
+    const url = await http.liveUrl();
+    if (closed) return;
+    const ws = new WS(url);
     socket = ws;
     let renewTimer: ReturnType<typeof setTimeout> | null = null;
     // The server closes a token socket when its token expires: send a new one a little before.
@@ -1261,6 +1287,7 @@ function createDriver(host: DriverHost): Driver {
       sentOnSocket.clear();
       firstSentOnSocket = { own: [], others: [] };
       void outgoing().then(({ transactions, firstSent }) => {
+        if (closed) return;
         if (socket !== ws) return unsend(firstSent);
         firstSentOnSocket = firstSent;
         const own = view.clientId;
@@ -1297,6 +1324,7 @@ function createDriver(host: DriverHost): Driver {
     /** The `error` the server sent before closing: the close code decides, the error adds its detail. */
     let lastError: ErrorMessage | null = null;
     ws.onmessage = (event) => {
+      if (closed) return;
       const message = JSON.parse(String(event.data)) as ServerMessage;
       if (!SERVER_MESSAGES.has(message.type) || (message.type === "error" && !isErrorCode(message.code))) {
         failed(protocolMismatch());
@@ -1385,6 +1413,7 @@ function createDriver(host: DriverHost): Driver {
   async function loadData() {
     setStatus("loading");
     const state = (await storage?.load()) ?? null;
+    ensureOpen();
     if (state && state.syncId !== null) {
       loadedFromStorage = true;
       storedSession = state.session;
@@ -1445,6 +1474,7 @@ function createDriver(host: DriverHost): Driver {
     followerRetryTimer = null;
     // Storage failing (deleted under this tab, full, hung) mustn't keep the tab off the network: it syncs without it.
     await persistAsLeader().catch(report);
+    if (closed) return;
     await startNetwork();
   }
 
@@ -1456,6 +1486,7 @@ function createDriver(host: DriverHost): Driver {
         storedSession = session;
         await storage.setSession(session);
       }
+      ensureOpen();
       cleanups.push(view.onPersist((delta) => void storage.write(delta).catch(report)));
     }
   }
@@ -1521,12 +1552,19 @@ function createDriver(host: DriverHost): Driver {
   function start() {
     if (started) return;
     started = true;
-    host.cleared.then(() => (closed ? undefined : multiTab ? startMultiTab() : startSingle())).catch((error: Error) => {
-      report(error);
-      ready.reject(error);
-    });
-    // Transactions made before the start are sent once the client is running.
-    if (view.unconfirmed().length) onLocalTxs();
+    // Nothing is read or written before a sign-out in progress has cleared storage.
+    host.cleared
+      .then(() => {
+        if (closed) return;
+        // Transactions made before the start are sent once the client is running.
+        if (view.unconfirmed().length) onLocalTxs();
+        return multiTab ? startMultiTab() : startSingle();
+      })
+      .catch((error: Error) => {
+        if (closed) return;
+        report(error);
+        ready.reject(error);
+      });
   }
 
   return {
@@ -1569,6 +1607,9 @@ function createDriver(host: DriverHost): Driver {
     },
     async close({ discard = false } = {}) {
       closed = true;
+      requests.abort();
+      // Nothing more loads here: `$ready()` waits for the driver that replaces this one, if any.
+      ready.resolve();
       for (const cleanup of cleanups.splice(0)) cleanup();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (retryTimer) clearTimeout(retryTimer);
@@ -1698,8 +1739,9 @@ export function createDatabaseClient<S extends AnySchema, const M extends Models
           const tabs = tabsOf(host!.options, storage);
           // Queued behind the clearing tab's wipe: the next driver loads what is left after it.
           if (tabs?.locks) cleared = Promise.resolve(tabs.locks.request(tabs.name, async () => {})).then(() => {});
-          void previous?.close({ discard: true }).then(() => host!.setStatus("idle"));
+          void previous?.close({ discard: true });
           view.clear();
+          host!.setStatus("idle");
         },
         get cleared() {
           return cleared;
@@ -1743,7 +1785,15 @@ export function createDatabaseClient<S extends AnySchema, const M extends Models
     $ingest: (model: string, rows: readonly WireRow[]) => view.ingest(model, rows),
     $markCovered: (model: string, field: string | null, key: unknown) => view.markCovered(model, field, key),
     $flush: () => view.flush(),
-    $ready: () => current()?.ready() ?? Promise.resolve(),
+    $ready: async () => {
+      for (let running = current(); running; ) {
+        await running.ready();
+        // A sign-out (`$clear()` here or in another tab) replaced the driver meanwhile: wait for the next one.
+        const next = current();
+        if (next === running) return;
+        running = next;
+      }
+    },
     $sync: async () => {
       await current()?.sync();
       await view.settled();
@@ -1792,21 +1842,31 @@ export function createDatabaseClient<S extends AnySchema, const M extends Models
       const store = storage ?? (options.storage ? options.storage(options.schema, { load: options.load ?? "schema", report: (error) => host?.report(error) }) : null);
       storage = null;
       const tabs = host ? tabsOf(host.options, store) : null;
-      await previous?.close({ discard: true });
-      view.clear();
-      const wipe = async () => {
-        await store?.clear();
-        await store?.close();
-      };
-      if (tabs?.BroadcastChannel && tabs.locks) {
-        // Queued before the other tabs hear `clear`: they release the lock once they stop writing, and restart after the wipe.
-        const wiped = tabs.locks.request(tabs.name, wipe);
-        const channel = new tabs.BroadcastChannel(tabs.name);
-        channel.postMessage({ t: "clear" } satisfies TabMessage);
-        channel.close();
-        await wiped;
-      } else await wipe();
-      host?.setStatus("idle");
+      // A read while this runs starts a new driver (on next use): it loads only after the wipe.
+      const wiped = new Deferred();
+      cleared = wiped.promise;
+      try {
+        // Closing stops the driver at once: nothing it still receives reaches the view, cleared right after.
+        const closing = previous?.close({ discard: true });
+        view.clear();
+        host?.setStatus("idle");
+        await closing;
+        const wipe = async () => {
+          await store?.clear();
+          await store?.close();
+        };
+        if (tabs?.BroadcastChannel && tabs.locks) {
+          // Queued before the other tabs hear `clear`: they release the lock once they stop writing, and restart after the wipe.
+          const done = tabs.locks.request(tabs.name, wipe);
+          const channel = new tabs.BroadcastChannel(tabs.name);
+          channel.postMessage({ t: "clear" } satisfies TabMessage);
+          channel.close();
+          await done;
+        } else await wipe();
+      } finally {
+        wiped.resolve();
+      }
+      if (!driver) host?.setStatus("idle");
     },
   };
   const getters: Record<string, () => unknown> = {
