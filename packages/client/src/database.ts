@@ -355,6 +355,8 @@ type TabMessage =
   | { readonly t: "reset" }
   | { readonly t: "sync"; readonly id: string }
   | { readonly t: "synced"; readonly id: string }
+  /** A tab became the leader: followers ask it again for the syncs they wait for (a closing leader answers none). */
+  | { readonly t: "leader" }
   /** A follower asks the leader for its server state (after loading from storage, which can lag the leader's packets). */
   | { readonly t: "resync"; readonly tab: string }
   /** The leader's server state, for one tab or (`tab: null`) every follower: they replace theirs with it. */
@@ -1476,6 +1478,17 @@ function createDriver(host: DriverHost): Driver {
     await persistAsLeader().catch(report);
     if (closed) return;
     await startNetwork();
+    channel?.postMessage({ t: "leader" } satisfies TabMessage);
+    // What this tab asked as a follower: no other leader will answer it now.
+    if (followerSyncs.size) {
+      const asked = [...followerSyncs.values()];
+      followerSyncs.clear();
+      void sync()
+        .catch(report)
+        .finally(() => {
+          for (const resolve of asked) resolve();
+        });
+    }
   }
 
   async function persistAsLeader() {
@@ -1526,6 +1539,8 @@ function createDriver(host: DriverHost): Driver {
       } else if (message.t === "synced" && role === "follower") {
         followerSyncs.get(message.id)?.();
         followerSyncs.delete(message.id);
+      } else if (message.t === "leader" && role === "follower") {
+        for (const id of followerSyncs.keys()) channel?.postMessage({ t: "sync", id } satisfies TabMessage);
       } else if (message.t === "status" && role === "follower") {
         status = message.status;
         host.setStatus(message.status);
