@@ -1,5 +1,19 @@
 # @clientdb/client
 
+## 0.9.2
+
+### Patch Changes
+
+- aecb34e: `$sync()` in a tab that isn't the leader no longer waits forever when the leader changes. A tab asks the leader tab to sync for it, and only that leader answered: a tab that became the leader itself (right after `$ready()`, the first tab of a page is still waiting for the leader lock) and a leader that closed before answering left the `$sync()` pending until the tab closed. A tab that becomes the leader now syncs for what it asked, and the other tabs ask it again for theirs. The Swift client has a single client per database and no leader to change.
+- 342ce6c: After `$clear()` (sign-out), the client no longer brings back the previous viewer's data, which `live()` and `useLive` components then showed until the next sync or a reload.
+  
+  Two paths did it. In a browser, a component re-rendering while `$clear()` ran read data, which started the client again: it loaded the signed-out viewer's rows, session and `$viewerId` from IndexedDB before they were deleted. And a pull, bootstrap or socket message that was on its way when `$clear()` began was still applied when it arrived, with memory storage too. The client now starts again only once storage is cleared, and a closed connection's requests are cancelled and their answers dropped. A `$ready()` waiting through `$clear()` waits for the client that starts again, and a `$sync()` whose pull `$clear()` cancelled resolves. The Swift client already drops answers that arrive after `clear()`, and starts again only after the stored copy is deleted.
+- 7fcaf84: A write made while the client is about to send its outbox is no longer sent without a base, which a server that pruned transaction ids (after `retention.transactions`, 90 days by default) refused as `Stale`, losing the write.
+  
+  The client stamps each transaction with the sync id it is first sent from, stores those bases, then sends. It collected what to send only after storing them, so a write made in between (IndexedDB takes a few milliseconds) went out with no base. Since 0.5.0, a write made during that window, for example while typing during a background pull, could be rejected `Stale` with "the server may have applied this transaction already". It now goes with the next send, stamped then. The Swift client had the same window and is fixed too.
+- @clientdb/core@0.9.2
+  - @clientdb/schema@0.9.2
+
 ## 0.9.1
 
 ### Patch Changes
