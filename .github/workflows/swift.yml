@@ -88,7 +88,7 @@ jobs:
           cd /tmp/curl-8.11.1
           ./configure --prefix=/opt/curl-ws --with-openssl --enable-websockets --without-libpsl --disable-ldap --with-nghttp2
           make -j4 && make install
-      - name: End-to-end against the real server (protocol v2)
+      - name: End-to-end against the real server (protocol v4)
         run: swift/E2E/run.sh
         env:
           LD_LIBRARY_PATH: /opt/curl-ws/lib
