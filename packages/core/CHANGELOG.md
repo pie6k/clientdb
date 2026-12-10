@@ -1,5 +1,11 @@
 # @clientdb/core
 
+## 0.9.2
+
+### Patch Changes
+
+- @clientdb/schema@0.9.2
+
 ## 0.9.1
 
 ### Patch Changes

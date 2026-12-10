@@ -1,5 +1,14 @@
 # @clientdb/react
 
+## 0.9.2
+
+### Patch Changes
+
+- Updated dependencies [aecb34e]
+- Updated dependencies [342ce6c]
+- Updated dependencies [7fcaf84]
+  - @clientdb/client@0.9.2
+
 ## 0.9.1
 
 ### Patch Changes

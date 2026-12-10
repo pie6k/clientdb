@@ -1,5 +1,18 @@
 # @clientdb/server
 
+## 0.9.2
+
+### Patch Changes
+
+- e97a888: A Prisma `DateTime @db.Date` column reads as its UTC midnight whatever the server's time zone. A server running east of UTC (`TZ=Europe/Warsaw`) read dates as local midnight, so clients received each date a day early, and the sync log recorded the same wrong value after every write.
+- 7205348: Prisma `DateTime @db.Time` and `@db.Timetz` columns now sync. They were read as `null` (`08:30:00` isn't a date), and a write to one was rejected as not fitting its column. They now read as that time on 1970-01-01 (a `@db.Time` in UTC), as Prisma reads them, whatever the server's time zone. A write stores the UTC time of day of the value.
+- Updated dependencies [aecb34e]
+- Updated dependencies [342ce6c]
+- Updated dependencies [7fcaf84]
+  - @clientdb/client@0.9.2
+  - @clientdb/core@0.9.2
+  - @clientdb/schema@0.9.2
+
 ## 0.9.1
 
 ### Patch Changes
