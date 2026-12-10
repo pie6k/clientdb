@@ -18,6 +18,8 @@ export default defineConfig({
       { extends: true, test: { name: "all", include: ["packages/*/test/**/*.test.{ts,tsx}"] } },
       // Reactivity conformance: the whole client suite again on the MobX adapter.
       { extends: true, test: { name: "client-mobx", include: ["packages/client/test/**/*.test.ts"], env: { CLIENTDB_REACTIVITY: "mobx" } } },
+      // Date columns read the same in a server time zone east of UTC (UTC+14) as in UTC.
+      { extends: true, test: { name: "tz", include: ["packages/prisma/test/dateColumns.pg.test.ts"], env: { TZ: "Pacific/Kiritimati" } } },
     ],
   },
 });
