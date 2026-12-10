@@ -515,9 +515,11 @@ public final class ClientDB {
   /// base before it leaves: a restart must resend it with the same one. Returns the ids sent for the first time.
   func outgoing() async -> (transactions: [WireTransaction], firstSent: [String]) {
     let firstSent = replica.stampBases()
+    // Taken with the stamping: a transaction made while the bases are stored has none, and goes with the next send.
+    let transactions = replica.outbox()
     journal(firstSent)
     await flushStorage()
-    return (replica.outbox(), firstSent)
+    return (transactions, firstSent)
   }
 
   /// The request that first sent these was answered `reset` without applying anything: they count as never sent.

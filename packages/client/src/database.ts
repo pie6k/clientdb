@@ -785,8 +785,9 @@ function createDriver(host: DriverHost): Driver {
     const stored = storage && multiTab ? await storage.outbox() : [];
     const storedBases = new Map(stored.flatMap((tx) => (tx.baseSyncId === undefined ? [] : [[tx.clientTransactionId, tx.baseSyncId] as const])));
     const own = view.stampOutbox(storedBases);
-    await journal();
+    // Taken with the stamping: a transaction made while the bases are journaled has none, and goes with the next send.
     const mine = view.unconfirmed();
+    await journal();
     const ids = new Set(mine.map((tx) => tx.clientTransactionId));
     const syncId = view.replica.syncId;
     const others = stored.filter((tx) => !ids.has(tx.clientTransactionId));

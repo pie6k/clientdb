@@ -40,6 +40,40 @@ final class ChangeProbe {
   }
 }
 
+/// Memory storage whose writes of a transaction's base (a send stores them before it sends) wait while held, as a slow
+/// disk's do.
+actor HeldOutboxStorage: ClientStorage {
+  private let stored = MemoryStorage()
+  private var waiting: [CheckedContinuation<Void, Never>]?
+  /// A send is storing the bases it is about to send, and waits for the write.
+  private(set) var holdsStampedWrite = false
+
+  func hold() { waiting = [] }
+
+  func release() {
+    let held = waiting ?? []
+    waiting = nil
+    for continuation in held { continuation.resume() }
+  }
+
+  func load() async throws -> StoredState? { await stored.load() }
+  func write(_ delta: PersistDelta) async throws { await stored.write(delta) }
+  func writeIdentity(clientId: String, schemaHash: String, modelHashes: [String: String]) async throws {
+    await stored.writeIdentity(clientId: clientId, schemaHash: schemaHash, modelHashes: modelHashes)
+  }
+  func writeSession(_ session: SessionState) async throws { await stored.writeSession(session) }
+  func dropModels(_ models: [String]) async throws { await stored.dropModels(models) }
+  func outboxPut(_ transaction: WireTransaction) async throws {
+    if waiting != nil, transaction.baseSyncId != nil {
+      holdsStampedWrite = true
+      await withCheckedContinuation { waiting?.append($0) }
+    }
+    await stored.outboxPut(transaction)
+  }
+  func outboxDelete(_ transactionIds: [String]) async throws { await stored.outboxDelete(transactionIds) }
+  func clear() async throws { await stored.clear() }
+}
+
 @MainActor
 @Suite("Typed client API")
 struct ClientTests {
@@ -680,6 +714,29 @@ struct SyncTests {
     #expect(await server.bootstraps.count > 2, "Olga loaded afresh")
     await olga.close()
     await max.close()
+  }
+
+  /// A write made while a send stores the bases it carries has no base yet: it goes with the next send, never without
+  /// one (a server that pruned transaction ids refuses that as `Stale`).
+  @Test func aWriteMadeWhileASendStoresItsBasesGoesWithTheNextSend() async throws {
+    let server = FakeServer(schema: .generated)
+    await server.seed("team", ["id": "t1", "name": "Core"])
+    let storage = HeldOutboxStorage()
+    let olga = try await open(server, storage: storage)
+    try await olga.ready()
+    try await olga.teams["t1"]!.update { $0.name = "Before" }.confirmed()
+    await server.pruneTransactions()
+
+    await storage.hold()
+    let first = try olga.teams["t1"]!.update { $0.name = "First" }
+    for _ in 0..<400 where !(await storage.holdsStampedWrite) { try? await Task.sleep(for: .milliseconds(5)) }
+    #expect(await storage.holdsStampedWrite)
+    let second = try olga.teams["t1"]!.update { $0.name = "Second" }
+    await storage.release()
+    try await first.confirmed()
+    try await second.confirmed()
+    #expect(await server.field("team", "t1", 1) == "Second")
+    await olga.close()
   }
 
   @Test func realtimeConnection() async throws {

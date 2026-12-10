@@ -1,8 +1,9 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { NextRequest } from "next/server";
+import { IDBFactory } from "fake-indexeddb";
 import { afterEach, expect, it } from "vitest";
-import { createDatabaseClient, type TransactionRejection } from "@clientdb/client";
+import { createDatabaseClient, indexedDb, type StorageFactory, type TransactionRejection } from "@clientdb/client";
 import { clientdbHandler, createSession, createSyncServer, requestToken, type RetentionOptions, type SyncEngine } from "@clientdb/server";
 import { framecastPermissions, framecastSchema, seedFramecast } from "./framecast";
 import { describePg, freshEngine } from "./pg";
@@ -31,7 +32,7 @@ const roleOf = async (engine: SyncEngine, membership: string) => {
 };
 
 /** Olga's laptop on Framecast's HTTP sync endpoint; `network` decides what happens to each request. */
-async function olgasLaptop(retention: RetentionOptions) {
+async function olgasLaptop(retention: RetentionOptions, storage?: StorageFactory) {
   const env = await freshEngine(framecastSchema, framecastPermissions);
   cleanups.push(env.close);
   await env.engine.stop();
@@ -49,7 +50,7 @@ async function olgasLaptop(retention: RetentionOptions) {
     if (network.mode === "answers lost") throw new TypeError("network connection was lost");
     return response;
   };
-  const laptop = createDatabaseClient({ schema: framecastSchema, url: "http://framecast.test/api/sync", token: () => ids.olga, fetch: fetchVia, focusTarget: new EventTarget() });
+  const laptop = createDatabaseClient({ schema: framecastSchema, url: "http://framecast.test/api/sync", token: () => ids.olga, fetch: fetchVia, focusTarget: new EventTarget(), storage });
   cleanups.push(() => laptop.$close());
   const rejections: TransactionRejection[] = [];
   laptop.$onTransactionError((rejection) => rejections.push(rejection));
@@ -65,8 +66,8 @@ const deviceName = async (engine: SyncEngine, device: string) => {
  * On the train Olga makes Max an admin: the server applies it, its answer never arrives. At her desk she makes Max a
  * member again. Still offline, the laptop renames itself (it tries to send that, and fails). Three hours pass.
  */
-async function aLongTrainRide(retention: RetentionOptions) {
-  const app = await olgasLaptop(retention);
+async function aLongTrainRide(retention: RetentionOptions, storage?: StorageFactory) {
+  const app = await olgasLaptop(retention, storage);
   const { engine, ids, laptop, network } = app;
   network.mode = "answers lost";
   const promotion = laptop.teamMember.get(ids.maxInStudio)!.update({ role: "admin" });
@@ -128,6 +129,41 @@ describePg("resending after the server pruned what it kept", () => {
     await laptop.$sync();
     await until(() => laptop.$pendingCount === 0);
     const renamed = laptop.device.get(ids.olgaLaptop)!.update({ name: "Olga's laptop (2026)" });
+    await renamed.confirmed;
+    expect(rejections.map((rejection) => rejection.clientTransactionId)).not.toContain(renamed.id);
+    expect(await deviceName(engine, ids.olgaLaptop)).toBe("Olga's laptop (2026)");
+  });
+
+  it("a write made while a pull stores the bases it sends goes with the next pull, not without a base (Stale)", async () => {
+    // IndexedDB writes the outbox while a pull is about to send it; this one waits until the test lets it go.
+    let hold: Promise<void> | null = null;
+    let release!: () => void;
+    let writing!: () => void;
+    const outboxWritten = new Promise<void>((resolve) => (writing = resolve));
+    const storage: StorageFactory = (schema, options) => {
+      const stored = indexedDb({ name: "framecast-laptop", indexedDB: new IDBFactory() })(schema, options);
+      return {
+        ...stored,
+        outboxPut: async (transactions) => {
+          if (hold) {
+            writing();
+            await hold;
+          }
+          return stored.outboxPut(transactions);
+        },
+      };
+    };
+    const { engine, ids, laptop, rejections } = await aLongTrainRide({ log: "1h", transactions: "2h" }, storage);
+    await laptop.$sync();
+    await until(() => laptop.$pendingCount === 0);
+
+    hold = new Promise<void>((resolve) => (release = resolve));
+    const pulled = laptop.$sync();
+    await outboxWritten;
+    const renamed = laptop.device.get(ids.olgaLaptop)!.update({ name: "Olga's laptop (2026)" });
+    hold = null;
+    release();
+    await pulled;
     await renamed.confirmed;
     expect(rejections.map((rejection) => rejection.clientTransactionId)).not.toContain(renamed.id);
     expect(await deviceName(engine, ids.olgaLaptop)).toBe("Olga's laptop (2026)");
