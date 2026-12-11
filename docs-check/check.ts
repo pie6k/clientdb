@@ -31,8 +31,8 @@ const PAGE_APPS: Record<string, string> = {
   "web/content/docs/guides/force-sync.mdx": "framecast",
 };
 
-/** Landing snippets that aren't clientdb code: the "before" side, and clients marked "Soon" on the page. */
-const LANDING_SKIP = new Set(["normalQuery", "normalMutation", "normalView", "libVue", "libSvelte", "libSolid", "clientReactNative"]);
+/** Landing snippets that aren't clientdb code: the "before" side of the before-and-after. */
+const LANDING_SKIP = new Set(["normalQuery", "normalMutation", "normalView"]);
 
 /** What an untitled fragment may use without importing it, per app: the name and the line that provides it. */
 const FRAGMENT_CONTEXT: Record<string, Record<string, string>> = {

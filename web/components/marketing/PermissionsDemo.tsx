@@ -5,7 +5,6 @@ import { useState } from "react";
 import styled from "styled-components";
 import { Badge } from "../../ui/components/Badge";
 import { theme } from "../../ui/theme";
-import { Container, Section, SectionHeader } from "./primitives";
 
 type Role = "member" | "admin";
 
@@ -17,95 +16,88 @@ const TODOS = [
   { id: "5", title: "Send the invitations", private: false },
 ];
 
-export function Playground() {
+/** Maya's screen as a function of the data and her role: switch the role and her todos follow. */
+export function PermissionsDemo() {
   const [role, setRole] = useState<Role>("member");
 
   return (
-    <Section aria-labelledby="permissions-title" id="permissions">
-      <Container>
-        <SectionHeader
-          id="permissions-title"
-          eyebrow="Permissions"
-          title="Everyone sees exactly what they're allowed to."
-          lead="Each person's device only receives what your rules allow. When their access changes, the right items appear or disappear on their screen, with no reload."
-        />
-        <Rule>
-          <LockIcon aria-hidden />
-          <span>
-            The rule in this demo: <strong>private todos are only visible to their author and to admins.</strong>
-          </span>
-          <RuleCode>read: (todo, $) =&gt; $.anyOf(&#123; shared: [todo.isPrivate.is(false), isMember(todo.project)], author: todo.authorId.is($.viewer.id), admin: isAdmin(todo.project) &#125;)</RuleCode>
-        </Rule>
-        <Board>
-          <Panel role="region" aria-label="Admin">
-            <PanelBar>
-              <ShieldIcon aria-hidden />
-              <PanelTitle>Admin</PanelTitle>
-            </PanelBar>
-            <PanelBody>
-              <Label>Project members</Label>
-              <Member>
-                <Avatar aria-hidden data-person="maya">
-                  M
-                </Avatar>
-                <MemberName>Maya</MemberName>
-                <Segmented role="radiogroup" aria-label="Maya's role">
-                  {(["member", "admin"] as const).map((option) => (
-                    <Segment
-                      key={option}
-                      type="button"
-                      role="radio"
-                      aria-checked={role === option}
-                      data-active={role === option || undefined}
-                      onClick={() => setRole(option)}
-                    >
-                      {option === "member" ? "Member" : "Admin"}
-                    </Segment>
-                  ))}
-                </Segmented>
-              </Member>
-              <Member>
-                <Avatar aria-hidden data-person="you">
-                  Y
-                </Avatar>
-                <MemberName>You</MemberName>
-                <RoleBadge>Admin</RoleBadge>
-              </Member>
-              <Hint>Switch Maya&rsquo;s role and watch her screen.</Hint>
-            </PanelBody>
-          </Panel>
-          <Panel role="region" aria-label="Maya's screen">
-            <PanelBar>
-              <Avatar aria-hidden data-person="maya" data-small>
-                M
-              </Avatar>
-              <PanelTitle>Maya&rsquo;s screen</PanelTitle>
-              <RoleBadge data-role={role}>{role === "admin" ? "Admin" : "Member"}</RoleBadge>
-            </PanelBar>
-            <TodoList>
-              {TODOS.map((todo) => {
-                const visible = !todo.private || role === "admin";
-                return (
-                  <Collapse key={todo.id} data-visible={visible || undefined} aria-hidden={!visible}>
-                    <div>
-                      <TodoItem data-private={todo.private || undefined}>
-                        <Dot aria-hidden />
-                        <span>{todo.title}</span>
-                        {todo.private && (
-                          <PrivateBadge>
-                            <LockIcon aria-hidden /> Private
-                          </PrivateBadge>
-                        )}
-                      </TodoItem>
-                    </div>
-                  </Collapse>
-                );
-              })}
-            </TodoList>
-          </Panel>
-        </Board>
-      </Container>
-    </Section>
+    <div>
+    <Rule>
+      <LockIcon aria-hidden />
+      <span>
+        The rule in this demo: <strong>private todos are only visible to their author and to admins.</strong>
+      </span>
+      <RuleCode>read: (todo, $) =&gt; $.anyOf(&#123; shared: [todo.isPrivate.is(false), isMember(todo.project)], author: todo.authorId.is($.viewer.id), admin: isAdmin(todo.project) &#125;)</RuleCode>
+    </Rule>
+    <Board>
+      <Panel role="region" aria-label="Admin">
+        <PanelBar>
+          <ShieldIcon aria-hidden />
+          <PanelTitle>Admin</PanelTitle>
+        </PanelBar>
+        <PanelBody>
+          <Label>Project members</Label>
+          <Member>
+            <Avatar aria-hidden data-person="maya">
+              M
+            </Avatar>
+            <MemberName>Maya</MemberName>
+            <Segmented role="radiogroup" aria-label="Maya's role">
+              {(["member", "admin"] as const).map((option) => (
+                <Segment
+                  key={option}
+                  type="button"
+                  role="radio"
+                  aria-checked={role === option}
+                  data-active={role === option || undefined}
+                  onClick={() => setRole(option)}
+                >
+                  {option === "member" ? "Member" : "Admin"}
+                </Segment>
+              ))}
+            </Segmented>
+          </Member>
+          <Member>
+            <Avatar aria-hidden data-person="you">
+              Y
+            </Avatar>
+            <MemberName>You</MemberName>
+            <RoleBadge>Admin</RoleBadge>
+          </Member>
+          <Hint>Switch Maya&rsquo;s role and watch her screen.</Hint>
+        </PanelBody>
+      </Panel>
+      <Panel role="region" aria-label="Maya's screen">
+        <PanelBar>
+          <Avatar aria-hidden data-person="maya" data-small>
+            M
+          </Avatar>
+          <PanelTitle>Maya&rsquo;s screen</PanelTitle>
+          <RoleBadge data-role={role}>{role === "admin" ? "Admin" : "Member"}</RoleBadge>
+        </PanelBar>
+        <TodoList>
+          {TODOS.map((todo) => {
+            const visible = !todo.private || role === "admin";
+            return (
+              <Collapse key={todo.id} data-visible={visible || undefined} aria-hidden={!visible}>
+                <div>
+                  <TodoItem data-private={todo.private || undefined}>
+                    <Dot aria-hidden />
+                    <span>{todo.title}</span>
+                    {todo.private && (
+                      <PrivateBadge>
+                        <LockIcon aria-hidden /> Private
+                      </PrivateBadge>
+                    )}
+                  </TodoItem>
+                </div>
+              </Collapse>
+            );
+          })}
+        </TodoList>
+      </Panel>
+    </Board>
+    </div>
   );
 }
 

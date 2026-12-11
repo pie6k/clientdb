@@ -1,19 +1,14 @@
 import type { Metadata } from "next";
-import { Clients } from "../components/marketing/Clients";
+import { BeforeAfter } from "../components/marketing/BeforeAfter";
 import { ClosingCta } from "../components/marketing/ClosingCta";
 import { Faq } from "../components/marketing/Faq";
 import { Hero } from "../components/marketing/Hero";
 import { HowItWorks } from "../components/marketing/HowItWorks";
-import { Libraries } from "../components/marketing/Libraries";
-import { LocalData } from "../components/marketing/LocalData";
-import { Models } from "../components/marketing/Models";
-import { NoLockIn } from "../components/marketing/NoLockIn";
-import { Offline } from "../components/marketing/Offline";
-import { Playground } from "../components/marketing/Playground";
-import { Realtime } from "../components/marketing/Realtime";
-import { RemoveEndpoints } from "../components/marketing/RemoveEndpoints";
+import { Idea } from "../components/marketing/Idea";
+import { Included } from "../components/marketing/Included";
+import { Problem } from "../components/marketing/Problem";
 import { SNIPPETS, type HighlightedSnippets, type SnippetName } from "../components/marketing/snippets";
-import { Speed } from "../components/marketing/Speed";
+import { TryIt } from "../components/marketing/TryIt";
 import { SiteFooter } from "../components/SiteFooter";
 import { SiteHeader } from "../components/SiteHeader";
 import { highlight } from "../lib/highlight";
@@ -37,17 +32,12 @@ export default async function Home() {
       <SiteHeader />
       <main id="main">
         <Hero />
+        <Problem />
+        <Idea />
         <HowItWorks snippets={snippets} />
-        <Playground />
-        <RemoveEndpoints snippets={snippets} />
-        <LocalData snippets={snippets} />
-        <Models snippets={snippets} />
-        <Libraries snippets={snippets} />
-        <NoLockIn />
-        <Realtime snippets={snippets} />
-        <Speed />
-        <Clients snippets={snippets} />
-        <Offline />
+        <BeforeAfter snippets={snippets} />
+        <TryIt />
+        <Included />
         <Faq />
         <ClosingCta />
       </main>
