@@ -20,7 +20,7 @@ export function projectSearch(projectId: string, text: string) {
 }
 ```
 
-The search assumes the server allows `is` on `projectId`, `contains` on `title` and a limit of 25. For a screen built around these reads, see [Query a checklist](/docs/client/queries).
+The [matching server rule](/docs/client/queries#search-across-projects) allows `is` on `projectId`, `contains` on `title` and up to 50 rows per page. A prefix-only grant won't work. Use `search.hasMore` and `await search.loadMore()` to [show the next page](/docs/client/queries#show-more-results-with-hasmore-and-loadmore).
 
 ## ModelAccessor
 

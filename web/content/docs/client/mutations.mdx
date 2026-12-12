@@ -20,7 +20,7 @@ The return value is a transaction handle. You can let the user keep working imme
 
 ## Add a todo
 
-Use the project and author IDs, not the related objects. `create()` returns the new entity with its ID, so you can open its editor right away.
+Use the project and author IDs, not the related objects. `create()` returns the new entity with its ID, so you can open its editor right away. This example assumes the [project permission rules](/docs/server/permissions#make-membership-the-source-of-access). The Next.js quick start only lets members change `done`; it doesn't allow creates or title edits.
 
 ```ts
 import { db } from "@/sync/db";
@@ -112,7 +112,7 @@ Use `db.$canUndo` and `db.$canRedo` to enable buttons. A new undoable edit clear
 
 ## Archive or delete
 
-For models with `archivable: true`, `archive()` hides a row from normal lists and `unarchive()` brings it back. A completed todo usually just needs `done: true`.
+For models with `archivable: true`, `archive()` hides a row from normal lists and `unarchive()` brings it back. A completed todo usually just needs `done: true`. Neither the checklist rules nor the Next.js quick start grants project deletion or archiving. Only use the example below with a [delete rule](/docs/reference/permissions#write-rules) that allows it.
 
 `delete()` removes the row immediately. Its result includes `handle` and `undoable`. Deleting a project can also delete todos if the relation uses `onDelete: "cascade"`. If some of those lists aren't loaded, the client can't reconstruct them for undo.
 

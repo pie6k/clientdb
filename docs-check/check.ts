@@ -7,10 +7,11 @@
  * Untitled examples run as standalone modules. No imports or declarations are injected.
  *
  * Run: `yarn docs:check`, or `yarn docs:check quick-start` for the pages whose path contains that text. It generates
- * the apps' Prisma Client and clientdb models first.
+ * the apps' Prisma Client and clientdb models first. A full run exercises the checklist flows as well;
+ * set CLIENTDB_TEST_PG to a local URL with CREATEDB permission to include the Postgres cases.
  */
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -274,6 +275,11 @@ async function main() {
     process.exit(1);
   }
   console.log("Every snippet type-checks.");
+  if (!filter) {
+    execFileSync(process.execPath, ["--import", "tsx", join(checkDir, "flows.ts")], {
+      cwd: root, stdio: "inherit", timeout: 60_000,
+    });
+  }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) await main();

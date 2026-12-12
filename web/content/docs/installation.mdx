@@ -24,6 +24,8 @@ npm install @clientdb/server
 
 Keep the engine, permissions and `DATABASE_URL` on the server. The package includes the `clientdb` CLI and handlers for [Next.js](/docs/quick-start), [Fetch](/docs/transports/http) and [Node](/docs/transports/node). No separate sync service is required for HTTP.
 
+For a standalone Node test, use the same module format for the rules and the engine. For example, put the TypeScript files in a package with `"type": "module"` and run them with `tsx`. Mixing CommonJS and ES module copies of `@clientdb/server` can make a valid `$.viewer.id` comparison fail to compile as a membership rule.
+
 If Prisma manages your tables, install `@clientdb/prisma` too and [add the generator](/docs/schema/prisma). For a new schema without Prisma, [define the models directly](/docs/schema). In a monorepo, make sure the package that exports the schema can resolve its own dependencies.
 
 ## Check versions and licenses

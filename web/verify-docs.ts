@@ -73,6 +73,23 @@ try {
   }
   for (const link of links) assert.ok(targets.has(decodeURI(link)), `Broken link: ${link}`);
 
+  // A historical anchor alone is insufficient: search must find the actual example.
+  for (const [query, href, evidence] of [
+    ["deny lists", "/docs/guides/permission-recipes#deny-lists", "$.not(blocked)"],
+    ["members affects", "/docs/server/access-plan#explicit-groups", 'group("approvedProjects"'],
+    ["hasMore loadMore", "/docs/client/queries#show-more-results-with-hasmore-and-loadmore", "Show more"],
+    ["checkRemoval", "/docs/guides/testing#test-membership-against-postgres", "system.member.create"],
+    ["inviteCode", "/docs/guides/permission-recipes#add-a-restricted-invitation-code", ".nullable().restricted()"],
+    ["$pendingCount", "/docs/troubleshooting#sample-the-pending-count-around-a-write", 'sample("settled")'],
+  ] as const) {
+    const entry = search.find((item) => item.href === href);
+    assert.ok(entry && entry.text.includes(evidence), `Missing example at ${href}`);
+    await page.getByRole("button", { name: "Search docs" }).click();
+    await page.getByPlaceholder("Search the docs…").fill(query);
+    await page.getByRole("option").filter({ hasText: entry.title }).first().click();
+    await page.waitForURL(origin + href);
+  }
+
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 844 });
     for (const scheme of ["light", "dark"] as const) {

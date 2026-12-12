@@ -138,29 +138,43 @@ Loopback simulates delivery, not server permissions, SQL constraints, HTTP retri
 
 Use `testEngine` from `@clientdb/server/testing` with a **dedicated test database**. It runs migrations and starts a real engine. Engine-owned tables use a new tenant per test. Prisma tables share the default tenant, so isolate databases between tests and apply the Prisma schema first.
 
-This check assumes the two viewers and a project are seeded, and Bob's membership is his only way to read that project. `system` bypasses permissions to arrange the test. Make user edits through the connected clients to exercise write rules.
+Use the [TypeScript checklist schema](/docs/schema#describe-the-rows) and [membership rules](/docs/server/permissions#make-membership-the-source-of-access) for this test. Rows you inserted before calling `testEngine` won't be in its new tenant. Create the fixtures through `testing.system` **after** starting the engine. It bypasses permissions; use the connected clients for edits you want the rules to check.
 
 ```ts
 import assert from "node:assert/strict";
 import { testEngine } from "@clientdb/server/testing";
 import { permissions } from "@/sync/permissions";
 
-export async function checkRemoval(database: string, membershipId: string) {
+export async function checkRemoval(database: string) {
   const testing = await testEngine({ database, permissions });
   try {
-    const alice = await testing.connect("alice");
-    const bob = await testing.connect("bob");
-    assert.ok(bob.db.project.get("launch"));
-    await testing.system.member.delete(membershipId);
-    assert.equal(bob.db.project.get("launch"), undefined);
-    assert.ok(alice.db.project.get("launch"));
+    const { system } = testing;
+    await system.project.create({ id: "launch", name: "Launch" });
+    for (const id of ["alice", "bob"]) {
+      await system.user.create({ id, name: id, email: `${id}@example.com` });
+      await system.member.create({
+        id: `launch-${id}`, userId: id, projectId: "launch", role: "member",
+      });
+    }
+
+    const alice = await testing.connect("alice", { load: "all" });
+    const bob = await testing.connect("bob", { load: "all" });
+    function projectNames() {
+      return [alice.db.project.get("launch")?.name, bob.db.project.get("launch")?.name];
+    }
+
+    assert.deepEqual(projectNames(), ["Launch", "Launch"]);
+    await system.member.delete("launch-bob");
+    assert.deepEqual(projectNames(), ["Launch", undefined]);
   } finally {
     await testing.close();
   }
 }
 ```
 
-`system` writes wait for delivery. After an ordinary client write, await its confirmation and `testing.settled()` before inspecting another device. Use `disconnect()` and `reconnect()` on the returned connection to check catch-up, or `setSession({ readOnly: true })` to change a live session. The helper's `sessionLoad` defaults to `"all"`; set it explicitly to test your route's lower limit.
+Call `await checkRemoval(database)` with your test database URL. Projects are lazy in this schema. `load: "all"` gives both viewers their readable rows before the first assertion. Without it, a missing project might just mean it hasn't loaded. The helper's `sessionLoad` defaults to `"all"`; that's a ceiling, not a request to load everything.
+
+`system` writes wait for delivery. After an ordinary client write, await its confirmation and `testing.settled()` before inspecting another device. Use `disconnect()` and `reconnect()` on the returned connection to check catch-up, or `setSession({ readOnly: true })` to change a live session.
 
 ## Why is a task missing?
 

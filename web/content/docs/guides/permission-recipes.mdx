@@ -6,6 +6,39 @@ description: "Let members read a checklist, let admins rename it, and keep invit
 
 Start with the question “Can Alice see this project?” A project has many members. Alice qualifies if one membership points at her user ID. To check whether she is an admin, require **the same membership** to match both Alice and the role.
 
+## Add a restricted invitation code
+
+The [TypeScript checklist](/docs/schema#describe-the-rows) starts with just a project name. Replace its `project` declaration with this one, keeping the other models and the `createSchema` call. `nullable()` lets a project have no code. `restricted()` lets the server withhold a code from some readers.
+
+```ts
+import { model, t } from "@clientdb/schema";
+
+export const project = model({
+  name: t.string(),
+  inviteCode: t.string().nullable().restricted(),
+});
+```
+
+**Using Prisma instead?** The [Next.js quick start](/docs/quick-start#map-the-tables-you-want-to-share) omits the field entirely. Make sure `Project` has `inviteCode String?` in Prisma, migrate if needed and regenerate the models. Remove `Project: ["inviteCode"]` from `omit`, keep the user exclusions, and add `restricted: ["inviteCode"]` under `models.Project`:
+
+```ts
+import { fromPrisma } from "@clientdb/prisma";
+import { prismaModels } from "@/generated/clientdb";
+
+export const schema = fromPrisma(prismaModels, {
+  sync: ["Project", "Member", "Todo", "User"],
+  omit: { User: ["passwordHash", "email"] },
+  models: {
+    Project: { load: "eager", restricted: ["inviteCode"] },
+    Member: { load: "eager", relations: { user: { mayBeUnreadable: true } } },
+    Todo: { load: "eager", relations: { author: { mayBeUnreadable: true } } },
+    User: { load: "eager" },
+  },
+});
+```
+
+With either schema, add the matching field rule below before [applying the change](/docs/server/migrations). An omitted field can't have a rule, and an ordinary, unrestricted field goes to every project reader.
+
 ## Separate members from admins
 
 ```ts title="src/sync/permissions/project.ts"
@@ -33,7 +66,7 @@ export const projectRules = defineModelRules(schema, "project", {
 });
 ```
 
-Mark `inviteCode` as [restricted in the schema](/docs/reference/schema). A regular member gets the project without the code. On the client, `undefined` means the field wasn't supplied; `null` can be an actual value. Hiding a button in React wouldn't keep a code out of the download.
+A regular member gets the project without the code: `project.inviteCode` is `undefined`. An admin sees the code or `null` if there's none. The update rule lets admins rename the project, not change the code. Set it through a trusted server write.
 
 ## Give tasks the project's visibility
 
@@ -68,6 +101,51 @@ Pass these rule sets alongside the other models' rules to `definePermissions`. K
 | Any signed-in user sees a published announcement | Combine `$.authenticated` with the published condition using `$.and`. |
 | Signed-out visitors may also read it | Use `$.public` in the rule and allow anonymous sessions on the route. |
 | A support session can inspect one project | Compare the project ID to a verified [session claim](/docs/server/auth). A browser-supplied ID alone isn't authorization. |
+
+## Deny lists
+
+Suppose Bob can see a project but shouldn't see one task. Store one block per task and viewer. In the [TypeScript schema](/docs/schema#describe-the-rows), add this model to the same module as `todo`, then include `block` in `createSchema({ user, project, member, todo, block })`. Apply the [migration](/docs/server/migrations). Only trusted server code should create or remove blocks.
+
+```ts
+import { model, t } from "@clientdb/schema";
+
+export const block = model({
+  todo: t.belongsTo("todo", { inverse: "blocks", onDelete: "cascade" }),
+  user: t.belongsTo("user", { inverse: "blocks", onDelete: "cascade" }),
+}, { unique: [["todoId", "userId"]] });
+```
+
+Register `blockRules` in `definePermissions` and replace the earlier `taskRules` with this read-only version. A viewer must be able to read the project **and** have no matching block. The server can check `todo.blocks` even though no client can read or write the block rows.
+
+```ts
+import { defineModelRules } from "@clientdb/server";
+import { schema } from "@/sync/schema";
+
+export const blockRules = defineModelRules(schema, "block", {
+  read: () => {
+    return false;
+  },
+});
+
+export const taskRules = defineModelRules(schema, "todo", {
+  read: (todo, $) => {
+    const blocked = todo.blocks.some((block) => {
+      return block.userId.is($.viewer.id);
+    });
+    return $.and($.canRead(todo.project), $.not(blocked));
+  },
+});
+```
+
+Create a `block` with Bob's `userId` and the task's `todoId`. Once synced, Bob should lose that task but keep the project. Alice should keep both. Delete the block and wait for the client to recheck access. Bob gets the task back if he still has project access.
+
+Keep `block` as an ordinary model with `read` returning `false`. In 0.9.2, using `serverOnly: true` for this deny-list model with `load: "all"` can leave the task missing after you unblock it. The server refuses the connected client's request to recheck the server-only model along with the task.
+
+`$.not(blocked)` isn't a global veto. With multiple ways to read a task, wrap all grants inside `$.and($.not(blocked), $.or(...))`. Otherwise a second branch can still grant access. Review separate write and child rules too.
+
+## Rules that need other data
+
+If eligibility depends on a calculation the rule language can't express, define an [explicit group](/docs/server/access-plan#explicit-groups). Return the projects a viewer belongs to from `members`. Use `affects` to identify whose memberships to recalculate after a change. If the source is external, first mirror the relevant changes into a model the engine can track.
 
 ## Test revocation as well as access
 

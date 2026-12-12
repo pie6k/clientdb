@@ -83,22 +83,88 @@ Prefer field filters when they express the question. The client can update an ob
 
 ## Search across projects
 
-`limit(5)` limits the display. It doesn't tell the server to send only five rows. For a search across thousands of checklists, use `query()` to ask the server for a page.
+`limit(5)` limits the display. It doesn't tell the server to send only five rows. For a search across thousands of checklists, keep `todo` [lazy](/docs/guides/load-modes) and use `query()` to ask the server for a page. The [Next.js quick start](/docs/quick-start#map-the-tables-you-want-to-share) loads todos eagerly, so change `Todo.load` there if you want to avoid that initial download.
+
+First, let the server accept the search. This read-only rule allows a substring in the title and, optionally, an exact project ID. If you already have [todo rules](/docs/server/permissions), add just the `query` property to them. Don't register a second rule set for `todo`.
 
 ```ts
+import { defineModelRules } from "@clientdb/server";
+import { schema } from "@/sync/schema";
+
+export const todoRules = defineModelRules(schema, "todo", {
+  read: (todo, $) => {
+    return $.canRead(todo.project);
+  },
+  query: {
+    fields: { title: ["contains"], projectId: ["is"] },
+    maxLimit: 50,
+  },
+});
+```
+
+Include `todoRules` in `definePermissions` alongside the project and other model rules. `read` still decides which rows match for this viewer. `startsWith` alone doesn't allow `contains`. See [query permissions](/docs/reference/permissions#query) for the server checks.
+
+On the client, create one result for the submitted text:
+
+```ts title="src/searchTitles.ts"
 import { db } from "@/sync/db";
 
-export async function searchTitles(text: string) {
-  const results = db.todo.query({
+export function searchTitles(text: string) {
+  return db.todo.query({
     where: { title: { contains: text, mode: "insensitive" } },
     orderBy: ["title", "asc"],
     limit: 20,
   });
-  await results.preload();
-  return results;
 }
 ```
 
-The [query rules](/docs/reference/permissions) for `todo` must allow `contains` on `title` and a page size of at least 20. `preload()` waits for the answer and lets the caller handle failures. For instant feedback, render `results.all` directly instead: it can show local matches while the server searches.
+### Show more results with hasMore and loadMore
 
-Read `results.hasMore` to decide whether to offer “Show more.” `await results.loadMore()` adds the next page to the same result. `await results.refresh()` checks the loaded pages again, including matches the device hasn't seen. See the [Query API](/docs/reference/queries) for operators, ordering and pagination.
+Render `<TitleSearch text="review" />` inside the [React provider](/docs/client/reactivity#start-the-client-once). Reading `results.all` starts the first request and can show local matches while it runs. `loadMore()` adds a page to the same result, so there's no second array to merge.
+
+```tsx
+"use client";
+import { useMemo, useState } from "react";
+import { live } from "@clientdb/react";
+import { searchTitles } from "@/searchTitles";
+
+export const TitleSearch = live(({ text }: { text: string }) => {
+  const results = useMemo(() => searchTitles(text), [text]);
+  const [failure, setFailure] = useState<string | null>(null);
+  const rows = results.all;
+
+  async function showMore() {
+    setFailure(null);
+    try {
+      await results.loadMore();
+    } catch {
+      setFailure(text);
+    }
+  }
+
+  return (
+    <section>
+      <ul>
+        {rows.map((todo) => {
+          return <li key={todo.id}>{todo.title}</li>;
+        })}
+      </ul>
+      {results.isLoading && <p>Searching…</p>}
+      {results.hasMore && (
+        <button type="button" disabled={results.isLoading} onClick={showMore}>
+          Show more
+        </button>
+      )}
+      {failure === text && <p role="alert">Couldn't load more. Try again.</p>}
+    </section>
+  );
+});
+```
+
+With 23 readable matches and a fresh client, expect 20 rows and a button after the first reply. Click **Show more** to see all 23. The button disappears because `hasMore` is now `false`.
+
+Outside React, `await searchTitles(text).preload()` waits for the first answer and lets you catch failures, including a refused query. Call `await results.refresh()` on a held result to recheck the loaded pages, including matches the device hasn't seen. See the [Query API](/docs/reference/queries#request-and-pagination) for ordering and pagination.
+
+## Keeping memory in check: eviction
+
+Each click adds a page to the result. A 20-row page size doesn't cap the number of rows the client can hold. Release searches you've stopped displaying and set an [eviction target](/docs/guides/load-modes#limit-how-much-stays-in-memory) if old results take up too much memory. Active subscriptions and pending edits can keep rows in memory above that target.

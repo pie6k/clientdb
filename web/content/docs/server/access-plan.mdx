@@ -52,14 +52,80 @@ Suppose Bob belongs to two projects but this session should show just one. Requi
 
 Comparing a project ID to a claim alone checks the selection, not membership. If the selection comes from a URL, verify it in the session callback or keep the membership check in the rule.
 
+## Deny lists
+
+A block can revoke access even while Bob keeps his membership. The [deny-list recipe](/docs/guides/permission-recipes#deny-lists) uses `$.not` on a viewer-specific `some` condition. Adding the block gives Bob a token for that task. Here the token's **presence** stops the read path from passing. Removing the block can reveal a task his device no longer holds.
+
+Keep the positive grant too. “Not blocked” on its own doesn't require membership. Negate the block lookup, not `$.canRead(task.project)`.
+
 ## What if the compiler can't express the membership?
 
-Use an explicit group when the server needs custom logic to decide which projects Bob can read. Anchor `$.group` at the project's ID and define both directions of the lookup in [the permissions API](/docs/reference/permissions):
+The compiler can follow a membership that names the viewer. It can't turn arbitrary JavaScript, such as counting a project's members, into an incremental read rule. Use [an explicit group](/docs/server/access-plan#explicit-groups) when you can answer both questions below. If you can't track the inputs reliably, store the decision in a membership table instead.
 
-- `members` answers “Given Bob's user ID, which project IDs does he get?” It returns project IDs, not a list of users.
-- `affects` answers “Given a changed row, whose list could now be different?” Cover every model `members` depends on. The engine passes the old and new rows separately when both exist.
+## Explicit groups
 
-If you omit a dependency, Bob can have the right list at first and keep the wrong one after an edit. Returning `*` from `affects` recomputes all stored viewers in the tenant. Prefer the affected user IDs when you can identify them.
+Suppose a project needs **two admins** before either admin can see it. Bob's own role isn't enough. Promoting Alice must give Bob access too.
+
+This is an alternative, read-only policy for the [TypeScript checklist](/docs/schema#describe-the-rows). Use it in place of the usual membership policy. `$.group("approvedProjects", project.id)` checks the project ID against the IDs returned by `members`. The name must match the key under `groups` in `definePermissions`.
+
+```ts
+import { defineModelRules, definePermissions } from "@clientdb/server";
+import { schema } from "@/sync/schema";
+
+export const permissions = definePermissions(schema, [
+  defineModelRules(schema, "user", {
+    read: (user, $) => {
+      return user.id.is($.viewer.id);
+    },
+  }),
+  defineModelRules(schema, "member", {
+    read: () => {
+      return false;
+    },
+  }),
+  defineModelRules(schema, "project", {
+    read: (project, $) => {
+      return $.group("approvedProjects", project.id);
+    },
+  }),
+  defineModelRules(schema, "todo", {
+    read: (todo, $) => {
+      return $.canRead(todo.project);
+    },
+  }),
+], {
+  groups: {
+    approvedProjects: {
+      async members(viewerId, db) {
+        const mine = await db.find("member", "userId", viewerId);
+        const projects: string[] = [];
+        for (const membership of mine) {
+          const projectId = membership.projectId;
+          if (membership.role !== "admin" || typeof projectId !== "string") continue;
+          const roster = await db.find("member", "projectId", projectId);
+          const admins = roster.filter((member) => {
+            return member.role === "admin";
+          });
+          if (admins.length >= 2) projects.push(projectId);
+        }
+        return projects;
+      },
+      affects: {
+        member: () => {
+          return "*";
+        },
+      },
+    },
+  },
+});
+```
+
+- **Which projects does Bob get?** `groups.approvedProjects.members` reads the roster on the server even though clients can't read `member` rows. The schema's unique key on `projectId` and `userId` ensures two admin rows mean two people.
+- **Whose list can change?** `affects.member` returns `"*"` because Alice's promotion can change another viewer's access. Returning just Alice's ID would leave Bob's list stale. The engine passes the old and new rows separately when both exist.
+
+Try it with Bob as the only admin and Alice as a member. Connect both with `load: "all"` in a [Postgres test](/docs/guides/testing#test-membership-against-postgres). Neither should see the project. Promote Alice through `testing.system.member.update` and both should see it. Demote her and both should lose it.
+
+`"*"` recomputes all stored viewers in the tenant. The example also reads a roster per project the viewer administers. For large rosters or frequent changes, maintain a table of approved memberships instead. For simpler rules that affect only the changed user, return that user's ID. Cover every model `members` reads in [`affects`](/docs/reference/permissions#read-rules-the-engine-can-track).
 
 ## Why can a required project be missing?
 

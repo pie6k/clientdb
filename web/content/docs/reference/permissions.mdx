@@ -41,7 +41,7 @@ export const todoRules = defineModelRules(schema, "todo", {
     },
   },
   query: {
-    fields: { projectId: ["is"], done: ["is"], title: ["startsWith"] },
+    fields: { projectId: ["is"], done: ["is"], title: ["contains", "startsWith"] },
     maxLimit: 50,
   },
 });
@@ -77,7 +77,7 @@ This is one model's rule set. Combine it with a project read rule. A viewer must
 - Prefer the row's own fields. To filter on a parent field, include `$.canRead(row.parent)` in the same branch. Comparing a parent's own field to the viewer ID for equality is also supported without that check. Compare viewer fields with literals and claim values with the row's own columns.
 - For membership, start from the row or its parent and match the viewer ID on a collection row. Arbitrary joins and counts aren't read rules. Don't base visibility on a restricted column of the row.
 
-For a custom group, supply `groups[name].members(viewerId, db)` returning the anchor IDs the viewer holds, synchronously or by promise (`["*"]` for global membership). `db` offers `get(model, id)` and `find(model, field, value)`. Describe every dependency in `affects`: each model maps a changed row to a viewer ID, an array of IDs, `null` for none, or `"*"` for all viewers in that tenant. Missing dependencies can leave membership out of date.
+For a custom group, supply `groups[name].members(viewerId, db)` returning the anchor IDs the viewer holds, synchronously or by promise (`["*"]` for global membership). `db` offers `get(model, id)` and `find(model, field, value)`. Describe every dependency in `affects`: each model maps a changed row to a viewer ID, an array of IDs, `null` for none, or `"*"` for all viewers in that tenant. Missing dependencies can leave membership out of date. See [explicit groups](/docs/server/access-plan#explicit-groups) and [deny lists](/docs/guides/permission-recipes#deny-lists).
 
 ## Restricted fields
 
@@ -155,7 +155,9 @@ export const projectRules = defineModelRules(schema, "project", {
 
 ## query
 
-`query: { fields, maxLimit }` enables [server queries](/docs/client/queries). `maxLimit` is a required positive integer. `fields` lists allowed filter operators, not the columns returned. The read rule still limits results.
+`query: { fields, maxLimit }` enables [server queries](/docs/client/queries#search-across-projects). `maxLimit` is a required positive integer. `fields` lists allowed filter operators, not the columns returned. The read rule still limits results.
+
+The [rule above](/docs/reference/permissions#rule-builders) allows both the 20-row title search and the [25-row project search](/docs/reference/queries). Both need `title: ["contains"]`; `startsWith` grants prefix matching only. The second search also needs `projectId: ["is"]`. Each page must fit `maxLimit`, even when the accumulated result grows larger.
 
 | Field kind | Available operators |
 | --- | --- |

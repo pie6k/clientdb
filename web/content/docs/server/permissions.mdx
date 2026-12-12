@@ -81,6 +81,10 @@ These rules share membership IDs and roles, but each user sees only their own pr
 
 This example assumes `email` is an ordinary string. To share names while keeping emails private, use a [restricted email field](/docs/reference/permissions) and its field rule instead.
 
+### Server queries
+
+The rules above let members read their projects' todos locally. They don't enable `db.todo.query()`. For a paged title search, add the [query grant](/docs/client/queries#search-across-projects) to `todoRules`. `contains` and `startsWith` are separate permissions. Keep the same `read` condition: a search can only return rows the viewer may read.
+
 ## Check what each edit can change
 
 `create.enforce` checks the submitted author ID. It doesn't fill it in. Send the signed-in user's ID when creating a todo. An update can't transfer authorship or move a todo between projects because neither `authorId` nor `projectId` appears in an update group.
@@ -88,6 +92,10 @@ This example assumes `email` is an ordinary string. To share names while keeping
 If a teammate checks a box and edits the title in one update, both fields need permission. The server refuses the whole transaction if either fails. Separate independent edits into separate [transactions](/docs/client/mutations) if one should succeed without the other.
 
 There are no client rules for adding members, changing roles, or deleting todos. Those operations are denied. Use a [trusted server write](/docs/server/writes) to create a project and its first membership.
+
+### Deny rules
+
+Not granting a write is enough to prevent it. To hide an otherwise readable task from one member, put the [deny-list condition](/docs/guides/permission-recipes#deny-lists) around every read path for that task. Test both adding and removing the block. A check on just one branch doesn't override an independent grant.
 
 ## Verify removal, not just admission
 

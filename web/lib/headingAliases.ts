@@ -37,7 +37,7 @@ export const headingAliases: Record<string, Record<string, string[]>> = {
   "client/queries": {
     "read-a-project-and-its-todos": ["getting-the-database", "lookups-and-whole-models", "collections", "relations", "lazy-models-load-when-read", "preload-fetching-early", "eager-relations-come-along"],
     "narrow-a-checklist": ["filtering-ordering-limits", "archived-rows"],
-    "search-across-projects": ["server-queries-rows-that-arent-on-the-device", "keeping-memory-in-check-eviction"],
+    "search-across-projects": ["server-queries-rows-that-arent-on-the-device"],
     "keep-the-sidebar-count-current": ["client-state"],
   },
   "client/mutations": {
@@ -60,13 +60,15 @@ export const headingAliases: Record<string, Record<string, string[]>> = {
     "react-api-at-a-glance": ["outside-react", "performance-notes"],
   },
   "server/permissions": {
-    "make-membership-the-source-of-access": ["one-file-per-model", "rule-shapes", "restricted-fields", "server-queries", "claims-values-the-session-callback-sets", "one-team-per-host", "a-channel-shared-between-two-teams", "a-link-shared-with-one-person-of-another-team", "the-rule-language", "reading-like-the-parent", "why-some-read-rules-are-rejected", "every-signed-in-user-and-anonymous-visitors"],
-    "check-what-each-edit-can-change": ["update-field-groups", "deny-rules"],
+    "make-membership-the-source-of-access": ["one-file-per-model", "rule-shapes", "restricted-fields", "claims-values-the-session-callback-sets", "one-team-per-host", "a-channel-shared-between-two-teams", "a-link-shared-with-one-person-of-another-team", "the-rule-language", "reading-like-the-parent", "why-some-read-rules-are-rejected", "every-signed-in-user-and-anonymous-visitors"],
+    "check-what-each-edit-can-change": ["update-field-groups"],
     "verify-removal-not-just-admission": ["testing-your-rules"],
   },
   "guides/permission-recipes": {
-    "separate-members-from-admins": ["project-membership", "roles-and-fields-only-some-roles-may-change", "fields-only-some-users-may-see"],
-    "choose-the-narrowest-audience": ["owner-only", "users-who-share-a-project", "every-signed-in-user", "public-including-anonymous-visitors", "staff-and-other-facts-about-the-session", "deny-lists", "rules-that-need-data-the-router-cant-see"],
+    "separate-members-from-admins": ["project-membership", "roles-and-fields-only-some-roles-may-change"],
+    "add-a-restricted-invitation-code": ["fields-only-some-users-may-see"],
+    "choose-the-narrowest-audience": ["owner-only", "users-who-share-a-project", "every-signed-in-user", "public-including-anonymous-visitors", "staff-and-other-facts-about-the-session"],
+    "rules-that-need-other-data": ["rules-that-need-data-the-router-cant-see"],
     "give-tasks-the-projects-visibility": ["children-inherit-their-parents-access"],
   },
   "guides/load-modes": {
@@ -186,7 +188,7 @@ export const headingAliases: Record<string, Record<string, string[]>> = {
   "server/access-plan": {
     "how-can-one-membership-cover-a-thousand-tasks": ["tokens", "how-rules-become-atoms", "viewer-side-kind-names"],
     "what-changes-on-bobs-device": ["on-the-server-routing-a-change", "on-the-client-evaluating-the-plan"],
-    "what-if-the-compiler-cant-express-the-membership": ["explicit-groups", "what-the-compiler-rejects"],
+    "what-if-the-compiler-cant-express-the-membership": ["what-the-compiler-rejects"],
   },
   "server/access-changes": {
     "invite-a-member": ["someone-gains-or-loses-a-token"],

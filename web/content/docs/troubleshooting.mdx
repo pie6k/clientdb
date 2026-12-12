@@ -6,20 +6,39 @@ description: "Separate a local rendering problem from a permissions decision, an
 
 First check the client that shows the problem. Inspect status and counts without dumping rows or session credentials into logs.
 
+## Sample the pending count around a write
+
+`$pendingCount` and `$role` are snapshots. Reading them inside `$effect` won't make it run again when either changes. Sample them at the points you want to compare. This example **checks off a task**: use a loaded, unfinished test todo you can edit.
+
 ```ts
 import { db } from "@/sync/db";
 
-const stop = db.$effect(() => {
+function sample(stage: string) {
   console.log({
+    stage,
     status: db.$status,
     version: db.$version,
     pending: db.$pendingCount,
     role: db.$role,
   });
-});
+}
 
-// Call stop() when you finish debugging.
+export async function traceCompletion(id: string) {
+  const todo = db.todo.get(id);
+  if (!todo || todo.done) throw new Error("Choose an open task on this device");
+
+  sample("before");
+  const edit = todo.update({ done: true });
+  sample("submitted");
+  try {
+    await edit.confirmed;
+  } finally {
+    sample("settled");
+  }
+}
 ```
+
+With no other writes in flight, `await traceCompletion(id)` should log `pending` values **0 → 1 → 0**. If the device stays offline, the last sample waits. A rejection also brings the count back to zero; handle the error from `traceCompletion` to distinguish that from success.
 
 ## The loading screen never finishes
 
