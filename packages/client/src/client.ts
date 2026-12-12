@@ -148,7 +148,7 @@ interface Slot {
   entity?: object;
   /** Field atoms, then `archived`, then `dirty`. */
   atoms?: (ReactiveAtom | undefined)[];
-  /** Reported by `get(id)` with eviction on, so a row read but none of its fields counts as observed. */
+  /** A lookup or relation read observes the row's presence even when none of its fields change. */
   observer?: ReactiveAtom;
   /** With eviction on: how many of the row's atoms are observed. */
   observedAtoms?: number;
@@ -328,7 +328,10 @@ export class ClientView implements EntityHost, QueryHost, ServerQueryHost {
         for (let i = 0; i < width; i++) if (!Object.is(change.prevData[i], row.data[i])) atoms[i]?.changed();
         if (change.prevArchived !== row.archived) atoms[width]?.changed();
       }
-      if (change.prevVisible !== row.visible) membership.add(row.model);
+      if (change.prevVisible !== row.visible) {
+        membership.add(row.model);
+        slot?.observer?.changed();
+      }
       const queries = this.queries.get(row.model);
       if (!queries) continue;
       const add = (q: Query<object>) => {
@@ -456,10 +459,8 @@ export class ClientView implements EntityHost, QueryHost, ServerQueryHost {
       if (!row) this.requestCoverage(model, "id", id);
       return undefined;
     }
-    if (this.options.eviction) {
-      this.replica.touchRow(row);
-      if (this.reactivity.isTracking()) this.rowObserver(row).report();
-    }
+    if (this.options.eviction) this.replica.touchRow(row);
+    if (this.reactivity.isTracking()) this.rowObserver(row).report();
     return this.entityFor(row);
   }
 

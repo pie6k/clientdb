@@ -26,6 +26,22 @@ describe("entities and relations", () => {
     expectTypeOf(issue.team.name).toEqualTypeOf<string>();
   });
 
+  it("refreshes an observed relation when the target disappears and returns, not for other rows", () => {
+    const { db } = setup();
+    const issue = db.issue.where({ assigneeId: ids.alice }).first!;
+    const names: (string | undefined)[] = [];
+    const stop = db.$effect(() => {
+      names.push(issue.assignee?.name);
+    });
+    db.$receive({ syncId: "1", actions: [{ type: "delete", model: "user", id: ids.bob, stamp: 1 }] });
+    expect(names).toEqual(["Alice"]);
+    db.$receive({ syncId: "2", actions: [{ type: "delete", model: "user", id: ids.alice, stamp: 2 }] });
+    expect(names).toEqual(["Alice", undefined]);
+    db.$receive({ syncId: "3", actions: [{ type: "upsert", model: "user", id: ids.alice, stamp: 3, row: [ids.alice, "Alice"] }] });
+    expect(names).toEqual(["Alice", undefined, "Alice"]);
+    stop();
+  });
+
   it("returns the same instance per row and lazily hydrates", () => {
     const { db, seeded } = setup();
     const row = db.$view.replica.tables.issue!.rows.get(seeded.issueRows[1]!.id)!;
