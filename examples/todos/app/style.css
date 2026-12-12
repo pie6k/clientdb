@@ -1,4 +1,4 @@
-:root { font: 16px/1.5 system-ui, sans-serif; color: #202823; background: #f6f7f4; }
+:root { font: clamp(1rem, 1.3vw, 1.25rem)/1.5 system-ui, sans-serif; color: #202823; background: #f6f7f4; }
 main { max-width: 34rem; margin: 10vh auto; padding: 1rem; }
 header, label { display: flex; align-items: center; gap: .8rem; }
 output { margin-left: auto; color: #536456; font-size: .875rem; }
@@ -9,4 +9,4 @@ ul { list-style: none; padding: 0; background: white; border-radius: .875rem; bo
 li + li { border-top: 1px solid #e9ece7; }
 label { padding: 1rem; cursor: pointer; }
 label:has(:checked) { text-decoration: line-through; color: #677369; }
-input { width: 1.25rem; height: 1.25rem; accent-color: #255d43; margin: 0; }
+input { flex: none; width: 1.25rem; height: 1.25rem; accent-color: #255d43; margin: 0; }

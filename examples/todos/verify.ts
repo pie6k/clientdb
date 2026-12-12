@@ -5,7 +5,7 @@ import { chromium, type Page } from "playwright";
 export async function verify(aliceUrl: string, bobUrl: string, removeBob: () => Promise<unknown>) {
   const browser = await chromium.launch();
   try {
-    const alice = await browser.newPage({ viewport: { width: 375, height: 812 } });
+    const alice = await browser.newPage({ viewport: { width: 320, height: 812 } });
     const bob = await browser.newPage();
     const todo = (page: Page) => page.getByRole("checkbox", { name: /Review the release notes/ });
     const sync = (page: Page) => page.getByRole("button", { name: "Sync now" }).click();
@@ -15,6 +15,8 @@ export async function verify(aliceUrl: string, bobUrl: string, removeBob: () => 
     await todo(alice).waitFor();
     const ready = await alice.evaluate(() => performance.now());
     console.log(`First usable list: ${Math.round(ready)} ms, ${(await (await firstLoad).body()).length} bootstrap bytes`);
+    const boxes = await alice.getByRole("checkbox").evaluateAll((inputs) => inputs.map((input) => input.getBoundingClientRect().width));
+    assert.deepEqual(boxes, [20, 20], "Wrapping labels must not shrink or misalign the checkboxes");
     await bob.goto(bobUrl);
     await todo(bob).waitFor();
     assert.equal(await todo(bob).isChecked(), false);

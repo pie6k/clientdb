@@ -9,9 +9,9 @@ import { markdownSnippets } from "../../docs-check/check";
 
 const here = import.meta.dirname;
 const root = join(here, "../..");
-const app = join(here, ".app");
-const fixture = join(root, "docs-check/apps/todo");
 const test = process.argv.includes("--test");
+const app = join(here, test ? ".test-app" : ".app");
+const fixture = join(root, "docs-check/apps/todo");
 const bin = (name: string) => join(root, "node_modules/.bin", name);
 const url = process.env.CLIENTDB_TEST_PG;
 if (!url) throw new Error("Set CLIENTDB_TEST_PG to a local Postgres URL with CREATE DATABASE rights.");
