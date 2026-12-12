@@ -67,7 +67,7 @@ Reconnected: 0 0
 
 The laptop stopped counting the task as soon as `update` changed `done`. The phone still counted it until it received the edit. Neither client ran a second `where` call: each list reflects the rows on that device now.
 
-Try commenting out `laptop.setOnline(true)`. The laptop still reports zero open tasks. The final line can't print because the server hasn't acknowledged the write.
+Try commenting out `laptop.setOnline(true)`. The laptop still reports zero open tasks. The server never acknowledges the write, so `await edit.confirmed` can't finish. With nothing else keeping the process alive, Node exits with code 13 and may warn about an unsettled top-level await. Restore the line to finish the sync.
 
 ## Connect a real database
 

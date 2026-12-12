@@ -213,7 +213,10 @@ async function main() {
   const filter = process.argv[2];
   await generateApps();
   const docs = [...files(join(root, "web/content/docs"), /\.mdx$/)];
-  const readmes = [join(root, "README.md"), join(root, "examples/todos/README.md"), join(root, "bench/README.md"), join(root, "bench/baseline/README.md"), join(root, "spec/README.md"), join(root, "swift/README.md"), ...readdirSync(join(root, "packages")).map((name) => join(root, "packages", name, "README.md")).filter(existsSync)];
+  const readmes = [
+    ".", "examples/todos", "bench", "bench/baseline", "spec", "swift",
+    ...readdirSync(join(root, "packages")).map((name) => join("packages", name)),
+  ].map((directory) => join(root, directory, "README.md")).filter(existsSync);
   const page = "web/components/marketing/snippets.ts";
   const source = readFileSync(join(root, page), "utf8");
   const examples = landingCode.map((code, index): Snippet => ({
@@ -235,7 +238,7 @@ async function main() {
     mkdirSync(outDir, { recursive: true });
     const file = join(outDir, "checklist.mts");
     writeFileSync(file, example.code);
-    const { stdout } = await run(process.execPath, ["--import", "tsx", file], { cwd: root });
+    const { stdout } = await run(process.execPath, ["--import", "tsx", file], { cwd: root, timeout: 30_000 });
     assert.equal(stdout.trim(), expected.trim(), "The two-client output changed");
   }
 

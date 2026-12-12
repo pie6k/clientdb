@@ -37,9 +37,12 @@ try {
   await page.goto(origin, { waitUntil: "networkidle" });
   const checked = new Set<string>(landingCode);
   const tabs = page.getByRole("tab");
+  assert.ok(await tabs.count(), "No landing examples found");
   for (const tab of await tabs.all()) {
     await tab.click();
-    for (const code of await page.locator("pre.shiki").allTextContents()) {
+    const blocks = await page.locator("pre.shiki").allTextContents();
+    assert.ok(blocks.length, "No rendered landing snippets");
+    for (const code of blocks) {
       assert.ok(checked.has(code), "Landing example missing from docs:check");
     }
   }
@@ -87,6 +90,9 @@ try {
       await page.getByRole("option").filter({ hasText: "Network and scheduling" }).first().click();
       await page.waitForURL(`${origin}/docs/reference/client#network-and-scheduling`);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      const meaning = page.locator("tr").filter({ hasText: "syncIntervalMs" }).locator("td").last();
+      assert.equal(await meaning.getAttribute("data-column"), "Meaning");
+      assert.ok(await meaning.evaluate((cell) => cell.getBoundingClientRect().right <= innerWidth));
     }
   }
   assert.deepEqual(errors, []);

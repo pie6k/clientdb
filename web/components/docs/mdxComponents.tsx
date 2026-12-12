@@ -101,6 +101,39 @@ const TableScroll = styled.div`
     border-bottom: 0;
   }
   & td code {
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 40rem) {
+    & table, & tbody, & tr, & td {
+      display: block;
+    }
+    & thead {
+      position: absolute;
+      clip-path: inset(50%);
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+    }
+    & tr {
+      padding: ${theme.size(3.5)};
+    }
+    & tr + tr {
+      border-top: 1px solid ${theme.color.border};
+    }
+    & td {
+      padding: 0;
+      border: 0;
+    }
+    & td + td {
+      margin-top: ${theme.size(2)};
+    }
+    & td::before {
+      content: attr(data-column);
+      display: block;
+      margin-bottom: ${theme.size(1)};
+      ${theme.type.caption.secondary.medium}
+    }
   }
 `;

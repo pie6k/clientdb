@@ -37,7 +37,7 @@ export function DocArticle({ title, description, section, headings, editPath, ma
         </Header>
         <Prose>{children}</Prose>
         <Footer>
-          <EditLink href={`${GITHUB_URL}/blob/cursor/sync-engine-v2-105e/web/content/docs/${editPath}`} target="_blank" rel="noreferrer">
+          <EditLink href={`${GITHUB_URL}/edit/${editPath}`} target="_blank" rel="noreferrer">
             <PencilIcon aria-hidden />
             Edit this page on GitHub
           </EditLink>
