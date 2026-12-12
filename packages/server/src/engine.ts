@@ -1983,21 +1983,25 @@ export class SyncEngine<S extends AnySchema = AnySchema> {
         for (const name of names) changedAt.set(name, Math.max(changedAt.get(name) ?? 0, position));
       }
     }
-    return Promise.all(
-      named.map(async (token, index) => {
-        const chunk = stored[index];
-        const fresh = chunk !== null && chunk !== undefined && (chunk.syncId === head || (retainedFrom > 0 && retainedFrom <= chunk.syncId + 1 && Math.max(changedAt.get(token) ?? 0, changedAt.get("*") ?? 0) <= chunk.syncId));
-        if (fresh) {
-          this.stats.snapshotHits++;
-          return chunk;
-        }
-        this.stats.snapshotMisses++;
-        const rows = await reader.select(model, null, { scope: token });
-        const built: SnapshotChunk = { syncId: head, rows: rows.map((read) => wireValues(this.schema, model, read.row)) };
-        await store.put(prefix + token, built);
-        return built;
-      }),
-    );
+    // Misses share one transaction connection; only the store operations can run in parallel.
+    const chunks: SnapshotChunk[] = [];
+    const writes: { key: string; chunk: SnapshotChunk }[] = [];
+    for (const [index, token] of named.entries()) {
+      const chunk = stored[index];
+      const fresh = chunk !== null && chunk !== undefined && (chunk.syncId === head || (retainedFrom > 0 && retainedFrom <= chunk.syncId + 1 && Math.max(changedAt.get(token) ?? 0, changedAt.get("*") ?? 0) <= chunk.syncId));
+      if (fresh) {
+        this.stats.snapshotHits++;
+        chunks.push(chunk);
+        continue;
+      }
+      this.stats.snapshotMisses++;
+      const rows = await reader.select(model, null, { scope: token });
+      const built: SnapshotChunk = { syncId: head, rows: rows.map((read) => wireValues(this.schema, model, read.row)) };
+      chunks.push(built);
+      writes.push({ key: prefix + token, chunk: built });
+    }
+    await Promise.all(writes.map(({ key, chunk }) => store.put(key, chunk)));
+    return chunks;
   }
 
   /** Logs once per viewer when a bootstrap sent more rows than `bootstrapRowWarning`. */

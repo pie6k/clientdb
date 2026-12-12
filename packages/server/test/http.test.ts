@@ -1,11 +1,11 @@
 import { createServer, type Server } from "node:http";
 import { clientHeaders } from "@clientdb/core";
 import type { AddressInfo } from "node:net";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createDatabaseClient, SchemaOutdatedError } from "@clientdb/client";
 import { issuesSchema } from "@clientdb/fixtures";
 import { createSchema, generateId, model, t } from "@clientdb/schema";
-import { createSession, createSyncServer, MemorySnapshotStore, requestToken, type SyncEngine } from "@clientdb/server";
+import { createSession, createSyncServer, MemorySnapshotStore, Reader, requestToken, type SyncEngine } from "@clientdb/server";
 import { issuesPermissions } from "./issuesPermissions";
 import { describePg, freshEngine } from "./pg";
 
@@ -143,6 +143,28 @@ describePg("HTTP + WebSocket transport", () => {
     expect(anon.$viewerId).toBeNull();
     expect(anon.issue.count).toBe(0);
     expect(() => anon.issue.create({ teamId: ids.team, title: "x" })).toThrow(/read-only/);
+  });
+
+  it("reads cold snapshot chunks one at a time on the bootstrap connection", async () => {
+    const { client } = await boot({ snapshotStore: new MemorySnapshotStore() });
+    // Alice holds both the member and admin tokens for issues.
+    const reads: string[] = [];
+    const select = Reader.prototype.select;
+    const spy = vi.spyOn(Reader.prototype, "select").mockImplementation(async function (this: Reader, ...args) {
+      if (args[0] !== "issue" || !args[2]?.scope) return select.apply(this, args);
+      reads.push("start");
+      const rows = await select.apply(this, args);
+      reads.push("end");
+      return rows;
+    });
+    try {
+      const alice = client(ids.alice);
+      await alice.$ready();
+      expect(alice.issue.count).toBe(2);
+      expect(reads).toEqual(["start", "end", "start", "end"]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("serves bootstraps from the snapshot cache until a change names the chunk's token", async () => {

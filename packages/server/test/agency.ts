@@ -1,5 +1,5 @@
 import { agencySchema, type AgencySchema } from "@clientdb/fixtures";
-import { defineModelRules, definePermissions, defineRule, type DataAccess, type ExplicitGroup, type PermissionHelpers } from "@clientdb/server";
+import { defineModelRules, definePermissions, defineRule, type DataAccess, type ExplicitGroup, type PermissionHelpers, type RowObject } from "@clientdb/server";
 
 type Helpers = PermissionHelpers<AgencySchema>;
 
@@ -8,26 +8,31 @@ async function activeMember(viewer: string, db: DataAccess) {
   return member?.status === "active" ? member : null;
 }
 
-async function ids(db: DataAccess, model: string, field: string, values: Iterable<unknown>): Promise<string[]> {
-  const rows = await Promise.all([...new Set(values)].map((value) => db.find(model, field, value)));
-  return rows.flat().map((row) => row.id as string);
+async function findAll(db: DataAccess, model: string, field: string, values: Iterable<unknown>) {
+  const rows: RowObject[] = [];
+  for (const value of new Set(values)) rows.push(...(await db.find(model, field, value)));
+  return rows;
 }
 
-async function joined(viewer: string, db: DataAccess, filter: (membership: Record<string, unknown>) => boolean): Promise<string[]> {
-  if (!(await activeMember(viewer, db))) return [];
-  return (await db.find("teamMembership", "memberId", viewer)).filter(filter).map((row) => row.teamId as string);
-}
+const idOf = (row: RowObject) => row.id as string;
+type TeamAccess = "read" | "member" | "lead";
 
-/** Teams the viewer reads through the team rule, except the admins' branch (rules test admins on their own). */
-async function teamsRead(viewer: string, db: DataAccess): Promise<string[]> {
+/** The read rule also includes open teams for staff; rules test admins on their own. */
+async function teams(viewer: string, db: DataAccess, access: TeamAccess) {
   const member = await activeMember(viewer, db);
   if (!member) return [];
-  const open = ["owner", "admin", "staff"].includes(member.role as string) ? await ids(db, "team", "visibility", ["open"]) : [];
-  return [...new Set([...open, ...(await joined(viewer, db, () => true))])];
+  const open = access === "read" && ["owner", "admin", "staff"].includes(member.role as string) ? (await db.find("team", "visibility", "open")).map(idOf) : [];
+  const memberships = await db.find("teamMembership", "memberId", viewer);
+  return [...open, ...memberships.filter((m) => access !== "lead" || m.role === "lead").map((m) => m.teamId as string)];
 }
 
-async function tasksOfTeams(db: DataAccess, teams: readonly string[]): Promise<string[]> {
-  return ids(db, "task", "projectId", await ids(db, "project", "teamId", teams));
+async function projects(viewer: string, db: DataAccess, access: TeamAccess) {
+  return (await findAll(db, "project", "teamId", await teams(viewer, db, access))).map(idOf);
+}
+
+async function tasks(viewer: string, db: DataAccess, access: TeamAccess) {
+  const rows = await findAll(db, "task", "projectId", await projects(viewer, db, access));
+  return rows.filter((task) => access !== "read" || task.sensitivity === "normal").map(idOf);
 }
 
 /**
@@ -37,31 +42,29 @@ async function tasksOfTeams(db: DataAccess, teams: readonly string[]): Promise<s
  */
 const agencyGroups: Record<string, ExplicitGroup> = {
   "project.team": {
-    members: async (viewer, db) => ids(db, "project", "teamId", await teamsRead(viewer, db)),
+    members: (viewer, db) => projects(viewer, db, "read"),
     affects: { member: (row) => row.id as string, team: () => "*", teamMembership: (row) => row.memberId as string, project: () => "*" },
   },
   "task.team": {
-    members: async (viewer, db) => {
-      const tasks = await tasksOfTeams(db, await teamsRead(viewer, db));
-      return (await Promise.all(tasks.map((id) => db.get("task", id)))).filter((task) => task?.sensitivity === "normal").map((task) => task!.id as string);
-    },
+    members: (viewer, db) => tasks(viewer, db, "read"),
     affects: { member: (row) => row.id as string, team: () => "*", teamMembership: (row) => row.memberId as string, project: () => "*", task: () => "*" },
   },
   "task.member": {
-    members: async (viewer, db) => tasksOfTeams(db, await joined(viewer, db, () => true)),
+    members: (viewer, db) => tasks(viewer, db, "member"),
     affects: { member: (row) => row.id as string, teamMembership: (row) => row.memberId as string, project: () => "*", task: () => "*" },
   },
   "task.lead": {
-    members: async (viewer, db) => tasksOfTeams(db, await joined(viewer, db, (membership) => membership.role === "lead")),
+    members: (viewer, db) => tasks(viewer, db, "lead"),
     affects: { member: (row) => row.id as string, teamMembership: (row) => row.memberId as string, project: () => "*", task: () => "*" },
   },
   "member.guest": {
     members: async (viewer, db) => {
       const member = await activeMember(viewer, db);
       if (!member?.orgId) return [];
-      const projects = (await db.find("projectShare", "orgId", member.orgId)).map((row) => row.projectId as string);
-      const teams = (await Promise.all(projects.map((id) => db.get("project", id)))).map((row) => row?.teamId);
-      return [...new Set((await Promise.all([...new Set(teams)].map((id) => db.find("teamMembership", "teamId", id)))).flat().map((row) => row.memberId as string))];
+      const ids = (await db.find("projectShare", "orgId", member.orgId)).map((row) => row.projectId as string);
+      const shared = db.prefetch ? await db.prefetch("project", ids) : await findAll(db, "project", "id", ids);
+      const memberships = await findAll(db, "teamMembership", "teamId", shared.map((row) => row.teamId));
+      return [...new Set(memberships.map((row) => row.memberId as string))];
     },
     affects: { member: (row) => row.id as string, projectShare: () => "*", project: () => "*", teamMembership: () => "*" },
   },
