@@ -6,7 +6,7 @@ description: Generate Swift models from your clientdb schema, show a live projec
 
 When someone checks off a todo, it can leave the open list immediately, even without a signal. The Swift client reads and writes a local copy of the data. It sends edits when it can, applies changes from other devices, and rolls back writes the server rejects. SwiftUI observes the same objects throughout.
 
-Start with a local checklist. Then connect it to your [clientdb server](/docs/quick-start). You need the app's [schema](/docs/schema) for both steps, but you don't need a running server for the first one.
+Start with a local checklist, then connect it to your server. The examples use the [TypeScript checklist schema](/docs/schema#describe-the-rows). You need the schema for both steps, but you don't need a running server for the first one.
 
 ## Add the package and generate models
 
@@ -30,6 +30,8 @@ These examples use four models:
 ## Try a write without a server
 
 Paste this function into the target and call `try checkLocalChecklist()` on the main actor. It creates a project and a todo, then keeps a reference to the project's open todos across an edit and an undo.
+
+If you generated your models from the [Next.js quick start](/docs/quick-start#map-the-tables-you-want-to-share), its Prisma mapping omits `User.email`. Leave out the `email` argument when creating Mina below.
 
 ```swift
 import ClientDB
