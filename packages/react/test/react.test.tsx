@@ -2,10 +2,11 @@
 import { act, render } from "@testing-library/react";
 import { observer } from "mobx-react-lite";
 import * as mobx from "mobx";
-import { StrictMode, useState } from "react";
+import { startTransition, StrictMode, Suspense, useLayoutEffect, useState } from "react";
 import { describe, expect, it } from "vitest";
 import {
   createDatabaseClient,
+  signals,
   type QueryRequest,
   type QueryResult,
   type Reactivity,
@@ -156,6 +157,109 @@ describe("live() components", () => {
     } finally {
       restore();
     }
+  });
+});
+
+describe.each(["live", "useLive"] as const)("%s render lifecycle", (api) => {
+  function tracked<P extends object>(read: (props: P) => string) {
+    return api === "live" ? live(read) : (props: P) => useLive(() => read(props));
+  }
+
+  function source(value = "") {
+    let observed = false;
+    const atom = signals.atom("source", {
+      onObserved: () => (observed = true),
+      onUnobserved: () => (observed = false),
+    });
+    return {
+      read() {
+        atom.report();
+        return value;
+      },
+      set(next: string) {
+        value = next;
+        atom.changed();
+      },
+      observed: () => observed,
+    };
+  }
+
+  it("keeps the visible subscription when a transition suspends after the new read", async () => {
+    const current = source("current");
+    const pending = source("next");
+    let attempted = false;
+    const Label = tracked(({ next }: { next: boolean }) => {
+      if (next) attempted = true;
+      return (next ? pending : current).read();
+    });
+    const wait = new Promise<never>(() => {});
+    function Suspend(): never {
+      throw wait;
+    }
+    const tree = (next: boolean) => <Suspense fallback="loading"><Label next={next} />{next && <Suspend />}</Suspense>;
+    const view = render(tree(false));
+    await act(async () => startTransition(() => view.rerender(tree(true))));
+    expect(attempted).toBe(true);
+    expect(view.container.textContent).toBe("current");
+    await act(async () => current.set("updated"));
+    expect(view.container.textContent).toBe("updated");
+    expect(pending.observed()).toBe(false);
+    view.unmount();
+    expect(current.observed()).toBe(false);
+  });
+
+  it("catches a change between render and its layout effect", () => {
+    const item = source("before");
+    function Change() {
+      useLayoutEffect(() => item.set("after"), []);
+      return null;
+    }
+    const Label = tracked(() => item.read());
+    const view = render(<><Change /><Label /></>);
+    expect(view.container.textContent).toBe("after");
+    view.unmount();
+  });
+
+  it("tracks only the latest props across StrictMode renders and releases them on unmount", async () => {
+    const first = source("first");
+    const second = source("second");
+    const Label = tracked(({ item }: { item: typeof first }) => item.read());
+    const view = render(<StrictMode><Label item={first} /></StrictMode>);
+    await Promise.resolve();
+    expect(first.observed()).toBe(true);
+    view.rerender(<StrictMode><Label item={second} /></StrictMode>);
+    await Promise.resolve();
+    expect(view.container.textContent).toBe("second");
+    expect(first.observed()).toBe(false);
+    act(() => second.set("after"));
+    expect(view.container.textContent).toBe("after");
+    view.unmount();
+    await Promise.resolve();
+    expect(second.observed()).toBe(false);
+  });
+
+  it("releases reads from a suspended initial render that never commits", async () => {
+    const item = source();
+    const wait = new Promise<never>(() => {});
+    const Label = tracked(() => {
+      item.read();
+      throw wait;
+    });
+    const view = render(<Suspense fallback="loading"><Label /></Suspense>);
+    expect(view.container.textContent).toBe("loading");
+    view.unmount();
+    await Promise.resolve();
+    expect(item.observed()).toBe(false);
+  });
+
+  it("propagates render errors without leaving the failed read observed", () => {
+    const item = source();
+    const Label = tracked(() => {
+      item.read();
+      throw new Error("failed read");
+    });
+    expect(() => render(<Label />)).toThrow("failed read");
+    expect(item.observed()).toBe(false);
   });
 });
 
@@ -423,7 +527,7 @@ describe("useLive without dependencies", () => {
     let renders = 0;
     function TeamName({ id }: { id: string }) {
       renders++;
-      return <p>{useLive(() => db.team.get(id)?.name)}</p>;
+      return <p>{useLive(() => db.team.get(id)?.name.trim())}</p>;
     }
     const view = render(<TeamName id={teamId} />);
     expect(view.container.textContent).toBe("Team");
@@ -431,6 +535,8 @@ describe("useLive without dependencies", () => {
     expect(view.container.textContent).toBe("Other");
     const before = renders;
     act(() => void (db.team.get(teamId)!.name = "Not shown"));
+    expect(renders).toBe(before);
+    act(() => void (db.team.get(other)!.name = " Other "));
     expect(renders).toBe(before);
     act(() => void (db.team.get(other)!.name = "Renamed"));
     expect(view.container.textContent).toBe("Renamed");

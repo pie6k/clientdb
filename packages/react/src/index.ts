@@ -1,6 +1,6 @@
 import * as React from "react";
 import { createContext, createElement, Fragment, memo, useContext, useEffect, useReducer, useRef, useState, type FunctionComponent, type NamedExoticComponent, type ReactNode } from "react";
-import { onUntrackedRead, signals, type ReactiveComputed, type Reactivity, type TransactionRejection } from "@clientdb/client";
+import { onUntrackedRead, signals, type Reactivity, type TransactionRejection } from "@clientdb/client";
 
 /** The parts of a database client the React bindings use. */
 interface DatabaseLike {
@@ -69,10 +69,6 @@ export function useDatabase<D extends DatabaseLike>(): D {
   return db as D;
 }
 
-function depsChanged(a: readonly unknown[] | undefined, b: readonly unknown[]) {
-  return !a || a.length !== b.length || a.some((value, i) => !Object.is(value, b[i]));
-}
-
 /**
  * Subscribes a component to whatever `fn` reads (entities, relations, collections) and re-renders only when
  * the result changes. `fn` runs on every render, so it always sees the current props: no dependency array.
@@ -86,43 +82,53 @@ function depsChanged(a: readonly unknown[] | undefined, b: readonly unknown[]) {
  * The second argument is ignored (dependencies are no longer needed) and will be removed.
  */
 export function useLive<T>(fn: () => T, _deps?: readonly unknown[]): T {
+  return useTracked(fn, "selector");
+}
+
+const useCommitEffect = typeof window === "undefined" ? useEffect : React.useLayoutEffect;
+
+function useTracked<T>(read: () => T, mode: "selector" | "component"): T {
   const reactivity = useContext(ReactivityContext);
-  if (reactivity.name === "mobx") {
+  if (mode === "selector" && reactivity.name === "mobx") {
     throw new Error("useLive is not used with MobX reactivity: wrap the component in observer() and read data directly");
   }
   const [, rerender] = useReducer((n: number) => n + 1, 0);
-  const subscription = useRef<{ dispose: (() => void) | null; unmounted: boolean }>({ dispose: null, unmounted: false });
-  // This render's `fn` (with this render's props) replaces the previous subscription, which is disposed only
-  // after the new one subscribed: data read by both never becomes unobserved (that would revalidate server queries).
-  const previous = subscription.current.dispose;
-  const computed: ReactiveComputed<T> = reactivity.computed(fn);
-  const reaction = reactivity.reaction(rerender);
-  subscription.current.dispose = () => {
+  // Only selectors can be re-evaluated for equality outside render. Components can call hooks.
+  const computed = mode === "selector" ? reactivity.computed(read) : null;
+  let committed = false;
+  let stale = false;
+  const reaction = reactivity.reaction(() => {
+    if (committed) rerender();
+    else stale = true;
+  });
+  function dispose() {
+    stale = true;
     reaction.dispose();
-    computed.dispose();
-  };
-  let result: { value: T } | { error: unknown };
-  try {
-    result = { value: reaction.track(() => computed.get()) };
-  } catch (error) {
-    result = { error };
+    computed?.dispose();
   }
-  previous?.();
-  useEffect(() => {
-    const current = subscription.current;
-    // StrictMode re-mounts after an unmount that disposed the subscription: render again to re-subscribe.
-    if (current.unmounted) {
-      current.unmounted = false;
+
+  // Each render owns its reads. React cleans up the visible subscription only on commit,
+  // after the replacement has subscribed, so shared queries stay observed.
+  useCommitEffect(() => {
+    if (stale) {
+      // A pre-commit change, a delayed commit after disposal, or a StrictMode remount.
       rerender();
+      return;
     }
-    return () => {
-      current.dispose?.();
-      current.dispose = null;
-      current.unmounted = true;
-    };
-  }, []);
-  if ("error" in result) throw result.error;
-  return result.value;
+    committed = true;
+    return dispose;
+  });
+  try {
+    const value = reaction.track(computed ? () => computed.get() : read);
+    // Abandoned renders never run effects. Expire speculative reads if React yields.
+    queueMicrotask(() => {
+      if (!committed) dispose();
+    });
+    return value;
+  } catch (error) {
+    dispose();
+    throw error;
+  }
 }
 
 /**
@@ -136,35 +142,7 @@ export function useLive<T>(fn: () => T, _deps?: readonly unknown[]): T {
  */
 export function live<P extends object>(component: (props: P) => ReactNode): NamedExoticComponent<P> {
   function Live(props: P): ReactNode {
-    const reactivity = useContext(ReactivityContext);
-    const [, rerender] = useReducer((n: number) => n + 1, 0);
-    const subscription = useRef<{ dispose: (() => void) | null; unmounted: boolean }>({ dispose: null, unmounted: false });
-    // Track this render's reads; the previous render's subscription is disposed after, as in useLive.
-    const previous = subscription.current.dispose;
-    const reaction = reactivity.reaction(rerender);
-    subscription.current.dispose = () => reaction.dispose();
-    let result: { output: ReactNode } | { error: unknown };
-    try {
-      result = { output: reaction.track(() => component(props)) };
-    } catch (error) {
-      result = { error };
-    }
-    previous?.();
-    useEffect(() => {
-      const current = subscription.current;
-      // StrictMode re-mounts after an unmount that disposed the subscription: render again to re-subscribe.
-      if (current.unmounted) {
-        current.unmounted = false;
-        rerender();
-      }
-      return () => {
-        current.dispose?.();
-        current.dispose = null;
-        current.unmounted = true;
-      };
-    }, []);
-    if ("error" in result) throw result.error;
-    return result.output;
+    return useTracked(() => component(props), "component");
   }
   const name = (component as FunctionComponent).displayName || component.name || "Component";
   Live.displayName = `live(${name})`;
