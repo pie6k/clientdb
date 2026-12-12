@@ -1,6 +1,6 @@
 /**
  * Type-checks every TypeScript snippet users see against the packages in this repository: the docs pages
- * (`web/content/docs`) and the READMEs.
+ * (`web/content/docs`), the landing page and the READMEs.
  *
  * Each snippet is written into a copy of an example app (`docs-check/apps/<app>`) at the path its title names,
  * so its imports (`@/sync/db`, `../schema`) resolve to the app, and the snippets of one page build on each other.
@@ -19,6 +19,7 @@ import { availableParallelism } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { snippets as landing } from "../web/components/marketing/snippets";
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -272,8 +273,15 @@ async function main() {
   await generateApps();
   const docs = [...files(join(root, "web/content/docs"), /\.mdx$/)];
   const readmes = [join(root, "README.md"), join(root, "swift/README.md"), ...readdirSync(join(root, "packages")).map((name) => join(root, "packages", name, "README.md")).filter(existsSync)];
+  const page = "web/components/marketing/snippets.ts";
+  const source = readFileSync(join(root, page), "utf8");
+  const examples = landing.map(({ code }, index): Snippet => ({
+    source: `${page}:${lineOf(source, source.indexOf(code)) - 1}`,
+    page, app: "todo", lang: "ts", path: `src/landing/${index}.ts`, code,
+  }));
   const snippets = [...docs, ...readmes]
     .flatMap((file) => markdownSnippets(file, PAGE_APPS[relative(root, file)] ?? "todo"))
+    .concat(examples)
     .filter((snippet) => !filter || snippet.page.includes(filter));
 
   rmSync(outDir, { recursive: true, force: true });

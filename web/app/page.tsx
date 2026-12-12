@@ -1,115 +1,54 @@
 import "@fontsource-variable/instrument-sans";
-import { ArrowDown, ArrowUp, ArrowUpRight, Bookmark } from "lucide-react";
+import { ArrowRight, ArrowUpRight, BookOpen } from "lucide-react";
 import type { Metadata, Viewport } from "next";
-import { Comparison, TryAgain } from "../components/marketing/Comparison";
-import { Mark, Sun } from "../components/marketing/Print";
+import { GitHubIcon } from "../components/GitHubIcon";
+import { Api } from "../components/marketing/Api";
 import styles from "../components/marketing/Landing.module.css";
-
-const description = "Sync selected Postgres data to a local database. Read and write offline, keep pending changes across restarts and enforce access rules on the server.";
+import { Replica } from "../components/marketing/Replica";
+import { GITHUB_URL, SITE_DESCRIPTION } from "../components/site";
 
 export const metadata: Metadata = {
-  title: { absolute: "clientdb — Offline reads and writes for Postgres apps" },
-  description,
-  openGraph: { type: "website", siteName: "clientdb", description },
+  title: { absolute: "clientdb — Postgres sync for TypeScript apps" },
+  description: SITE_DESCRIPTION,
   alternates: { canonical: "/" },
 };
 
-export const viewport: Viewport = { themeColor: "#FAF7EE" };
+export const viewport: Viewport = { themeColor: "#fafbf9" };
 
 function Wordmark() {
   return (
-    <a href="#top" className={styles.wordmark}>
-      <span aria-hidden="true"><Bookmark /><Bookmark /></span>clientdb
+    <a href="#top" className={styles.brand} aria-label="clientdb home">
+      <svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true">
+        <ellipse cx="16" cy="7" rx="14" ry="5.5" />
+        <path d="M2 11q14 8 28 0v5c0 7.4-28 7.4-28 0ZM2 20q14 8 28 0v5c0 7.4-28 7.4-28 0Z" />
+      </svg>
+      clientdb
     </a>
   );
 }
 
-function ResponsibilityTable() {
-  const api = "With an API + a disk queue";
-  const clientdb = "With clientdb";
-  const tasks = [
-    ["Save the talk", "Update My day immediately and record the pending request on disk.",
-      "Write a save to the local database. My day observes the change."],
-    ["Reopen offline", "Restore the pending request and rebuild My day with the unsent save.",
-      "Read My day from the same local database. clientdb keeps the pending write."],
-    ["Get back online", "Replay the request and arrange for the laptop to fetch the change.",
-      "clientdb sends the write and syncs the accepted change to the laptop."],
-  ];
+function HowItWorks() {
   return (
-    <section className={styles.reverse} aria-labelledby="work">
-      <div className={styles.wrap}>
-        <div className={styles.fold}><Sun outline /></div>
-        <div className={styles.intro}>
-          <h2 id="work">An API can do this too. Here’s what you’d build.</h2>
-          <p>Give the API app a queue on disk and the two versions can behave alike. The difference is who keeps track of the save.</p>
-        </div>
-        <table aria-labelledby="work">
-          <thead><tr><th scope="col">When I…</th><th scope="col">{api}</th><th scope="col">{clientdb}</th></tr></thead>
-          <tbody>
-            {tasks.map(([action, manual, synced]) => (
-              <tr key={action}>
-                <th scope="row">{action}</th>
-                <td><span aria-hidden="true">{api}</span>{manual}</td>
-                <td><span aria-hidden="true">{clientdb}</span>{synced}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <p className={styles.conclusion}>You still design My day and set the access rules. <strong>clientdb handles keeping the data in sync.</strong></p>
+    <section className={styles.how} aria-labelledby="how-it-works">
+      <div>
+        <h2 id="how-it-works" tabIndex={-1}>How sync works</h2>
+        <p>clientdb runs in your app and on your Node.js server. You keep your Postgres database, your auth and your existing API.</p>
+        <a href="/docs/how-it-works">See the architecture <ArrowRight /></a>
       </div>
-    </section>
-  );
-}
-
-function LocalWrite() {
-  return (
-    <section className={styles.section}>
-      <div className={styles.intro}>
-        <h2 id="how-it-works" tabIndex={-1}>One local write puts the talk in My day.</h2>
-        <p>For this feature, sync the conference talks and the current attendee’s saves. The rest of your Postgres data can stay on the server.</p>
+      <div>
+        <article>
+          <h3><a href="/docs/guides/load-modes">Choose what to sync <ArrowUpRight /></a></h3>
+          <p>Use your Prisma models or define a schema in TypeScript. Load small collections up front, fetch relations on demand and leave large tables on the server.</p>
+        </article>
+        <article>
+          <h3><a href="/docs/server/permissions">Set permissions once <ArrowUpRight /></a></h3>
+          <p>One sync endpoint serves every model. Your rules decide which rows reach each user and which edits the server accepts. You don’t need a new route for each view.</p>
+        </article>
+        <article>
+          <h3><a href="/docs/storage">Work offline <ArrowUpRight /></a></h3>
+          <p>With IndexedDB in the browser or SQLite in Swift, local data and pending edits survive a restart. When the device reconnects, clientdb sends those edits and pulls in changes it missed.</p>
+        </article>
       </div>
-      <figure className={styles.ledger}>
-        <figcaption>Inside the clientdb version, just after Save</figcaption>
-        <ol className={styles.sequence}>
-          <li>
-            <h3>Talk already on the phone</h3>
-            <code>Talk ID · <u>27</u></code>
-            <strong>Printing with sunlight</strong>Studio A
-          </li>
-          <li>
-            <h3>Save written on the phone</h3>
-            <code>Attendee · You</code>
-            <code>Talk ID · <u>27</u></code>
-          </li>
-          <li>
-            <h3>My day</h3>
-            <div className={styles.entry}>
-              <div><Sun /></div>
-              <div><strong>Printing with sunlight</strong>Studio A</div>
-            </div>
-            <span><Mark state="Saved here" />Saved here</span>
-          </li>
-        </ol>
-      </figure>
-      <p className={styles.explanation}>Relate saves to talks by talk ID. Filter to your saves, sort the talks by start time and observe the result. When a save changes, My day updates. You can do all of that with typed data on the device, without a request for each view.</p>
-    </section>
-  );
-}
-
-function ServerRules() {
-  return (
-    <section className={`${styles.section} ${styles.rules}`}>
-      <div className={styles.intro}>
-        <h2 id="server-rules" tabIndex={-1}>A local save still has to pass your server’s rules.</h2>
-        <p>Read rules decide which rows can reach the device. Write rules decide which changes the server will accept.</p>
-      </div>
-      <h3>What if the organiser turns off edits while you’re offline?</h3>
-      <ol className={styles.sequence}>
-        <li><Mark state="Saved here" /><h4>On your phone</h4>The talk appears in My day, marked “Saved here”.</li>
-        <li><Mark state="Rejected" /><h4>On reconnect</h4>The server checks the new rule and rejects the save.</li>
-        <li><Mark state="Not saved" /><h4>Back on your phone</h4>clientdb rolls back the save. The talk leaves My day but stays in the programme.</li>
-      </ol>
-      <p className={styles.explanation}>Your app can explain what happened: <strong>“Couldn’t save this talk. The organiser has closed edits.”</strong></p>
     </section>
   );
 }
@@ -117,53 +56,47 @@ function ServerRules() {
 export default function Home() {
   return (
     <div className={styles.page}>
-      <header className={styles.wrap} id="top" tabIndex={-1}>
-        <Wordmark />
-        <nav aria-label="On this page">
-          <a href="#compare">Compare</a>
-          <a href="#how-it-works">How it works</a>
-          <a href="#server-rules">Server rules</a>
-          <a href="#get-started">Get started <ArrowDown /></a>
-        </nav>
-      </header>
-      <main id="main">
-        <div className={styles.wrap}>
-          <div className={styles.hero}>
-            <div className={styles.pitch}>
-              <h1>Add offline saves without building <span>a sync engine.</span></h1>
-              <p>clientdb is a library that syncs selected Postgres data to a local database on each device. Your app reads and writes there, even offline. Your server decides what’s allowed.</p>
-              <a href="#get-started">Start with one feature <ArrowDown /></a>
-              <small>Works with TypeScript, React, Prisma and Swift.</small>
-            </div>
-            <Comparison />
-          </div>
-          <p className={styles.takeaway}>
-            Both apps can show the bookmark instantly. Close the app offline and a save held only in memory disappears. <strong>clientdb keeps the pending change on the device until it can sync.</strong>
-          </p>
-        </div>
-        <ResponsibilityTable />
-        <div className={styles.wrap}>
-          <LocalWrite />
-          <ServerRules />
-          <section className={`${styles.section} ${styles.start}`}>
-            <h2 id="get-started" tabIndex={-1}>Start with My day. Keep the rest of your API.</h2>
+      <div className={styles.wrap}>
+        <header id="top" tabIndex={-1}>
+          <Wordmark />
+          <nav aria-label="Main">
+            <a href="#how-it-works">How it works</a>
+            <a href="/docs">Docs</a>
+            <a href={GITHUB_URL} aria-label="GitHub"><GitHubIcon /><span>GitHub</span></a>
+          </nav>
+        </header>
+        <main id="main">
+          <section className={styles.hero}>
             <div>
-              <p>Pick one screen where losing an offline edit would hurt. For My day, start with talks and saves. Set the read and write rules, then connect the Save button and the list to local data.</p>
-              <p>For offline restarts, configure local storage. In a browser, use clientdb’s IndexedDB adapter.</p>
-              <p>Test it the way an attendee would: save a talk, close the app offline, reopen it and reconnect. They can put their phone away. You didn’t have to build a queue.</p>
+              <h1>Postgres data<br />as local objects.</h1>
+              <p>clientdb is a TypeScript library that syncs Postgres rows to each user’s device. Reads and edits are instant, even offline. Your server controls who can see and change each row.</p>
               <div className={styles.actions}>
-                <a className={styles.primary} href="/docs/quick-start">Open the getting started guide <ArrowUpRight /></a>
-                <TryAgain />
+                <a className={styles.primary} href="/docs/quick-start">Get started <ArrowRight /></a>
+                <a href="/docs"><BookOpen /> Read the docs</a>
               </div>
             </div>
+            <Replica />
           </section>
-        </div>
-      </main>
-      <footer className={styles.wrap}>
-        <Wordmark />
-        <Sun />
-        <a href="#top">Back to top <ArrowUp /></a>
-      </footer>
+          <Api />
+          <HowItWorks />
+          <section className={styles.start}>
+            <h2>Add clientdb to your app.</h2>
+            <div className={styles.actions}>
+              <a className={styles.primary} href="/docs/quick-start">Next.js quick start <ArrowRight /></a>
+              <a href="/docs/installation">Installation</a>
+            </div>
+          </section>
+        </main>
+        <footer>
+          <Wordmark />
+          <nav aria-label="Resources">
+            <a href="/docs">Docs</a>
+            <a href="/docs/swift">Swift</a>
+            <a href="/llms.txt">llms.txt</a>
+            <a href={GITHUB_URL}>GitHub <ArrowUpRight /></a>
+          </nav>
+        </footer>
+      </div>
     </div>
   );
 }

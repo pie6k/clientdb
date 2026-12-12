@@ -11,10 +11,6 @@ export const SiteStyles = createGlobalStyle`
     -moz-osx-font-smoothing: grayscale;
   }
 
-  html:has(#compare) {
-    scroll-padding-top: 1rem;
-  }
-
   ::selection {
     ${theme.color.brand.alpha(25).asBg}
   }
