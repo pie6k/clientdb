@@ -1,5 +1,4 @@
 import type { ShikiTransformer } from "shiki";
-import { codeToHtml } from "shiki";
 
 export const SHIKI_THEMES = { light: "github-light", dark: "github-dark" } as const;
 
@@ -12,8 +11,3 @@ export const labelTransformer: ShikiTransformer = {
     if (title) node.properties["data-title"] = title;
   },
 };
-
-/** Highlighted HTML for a snippet on a server-rendered page, both schemes at once. */
-export function highlight(code: string, lang: string) {
-  return codeToHtml(code.trim(), { lang, themes: SHIKI_THEMES, defaultColor: false });
-}

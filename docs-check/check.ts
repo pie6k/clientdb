@@ -1,6 +1,6 @@
 /**
  * Type-checks every TypeScript snippet users see against the packages in this repository: the docs pages
- * (`web/content/docs`), the READMEs and the landing page (`web/components/marketing/snippets.ts`).
+ * (`web/content/docs`) and the READMEs.
  *
  * Each snippet is written into a copy of an example app (`docs-check/apps/<app>`) at the path its title names,
  * so its imports (`@/sync/db`, `../schema`) resolve to the app, and the snippets of one page build on each other.
@@ -109,25 +109,6 @@ export function markdownSnippets(file: string, defaultApp: string): Snippet[] {
     });
   }
   return snippets;
-}
-
-async function landingSnippets(): Promise<Snippet[]> {
-  const file = join(root, "web/components/marketing/snippets.ts");
-  const { SNIPPETS } = (await import(file)) as { SNIPPETS: Record<string, { title: string; lang: string; code: string }> };
-  const text = readFileSync(file, "utf8");
-  return Object.entries(SNIPPETS)
-    .filter(([, snippet]) => snippet.lang === "ts" || snippet.lang === "tsx")
-    .map(([name, snippet]) => {
-      const lang = snippet.lang as "ts" | "tsx";
-      return {
-        source: `web/components/marketing/snippets.ts:${lineOf(text, text.indexOf(`  ${name}: {`))} (${name})`,
-        page: "landing",
-        app: "todo",
-        lang,
-        path: appPath(snippet.title, lang),
-        code: snippet.code,
-      };
-    });
 }
 
 /** Imports and declarations a fragment needs from the page's app, for the names it uses without defining them. */
@@ -291,10 +272,9 @@ async function main() {
   await generateApps();
   const docs = [...files(join(root, "web/content/docs"), /\.mdx$/)];
   const readmes = [join(root, "README.md"), join(root, "swift/README.md"), ...readdirSync(join(root, "packages")).map((name) => join(root, "packages", name, "README.md")).filter(existsSync)];
-  const snippets = [
-    ...[...docs, ...readmes].flatMap((file) => markdownSnippets(file, PAGE_APPS[relative(root, file)] ?? "todo")),
-    ...(await landingSnippets()),
-  ].filter((snippet) => !filter || snippet.page.includes(filter));
+  const snippets = [...docs, ...readmes]
+    .flatMap((file) => markdownSnippets(file, PAGE_APPS[relative(root, file)] ?? "todo"))
+    .filter((snippet) => !filter || snippet.page.includes(filter));
 
   rmSync(outDir, { recursive: true, force: true });
   const variants = variantsOf(snippets);
@@ -317,7 +297,7 @@ async function main() {
         if (!entry) continue;
         const [source, startLine] = entry.snippet.source.split(":") as [string, string];
         const shown = Number(row) - entry.offset;
-        const at = entry.snippet.page.startsWith("landing:") ? entry.snippet.source : `${source}:${Number(startLine) + shown}`;
+        const at = `${source}:${Number(startLine) + shown}`;
         failures.push(`${at}:${column} ${message}\n    ${entry.snippet.code.split("\n")[shown - 1]?.trim() ?? ""}`);
       }
     }

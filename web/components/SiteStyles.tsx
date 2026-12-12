@@ -11,8 +11,8 @@ export const SiteStyles = createGlobalStyle`
     -moz-osx-font-smoothing: grayscale;
   }
 
-  @media (prefers-reduced-motion: no-preference) {
-    html:has(#try-it) { scroll-behavior: smooth; }
+  html:has(#compare) {
+    scroll-padding-top: 1rem;
   }
 
   ::selection {
