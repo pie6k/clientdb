@@ -29,7 +29,7 @@ Column notes:
 - **Create** is an optimistic local create: a transaction, an outbox entry and an undo record per call.
 - **Hydrate** is the cost of materializing entity wrappers on first access (`db.dog.all`).
 - **`update()`** is slower than the legacy in-memory update (~10 µs vs ~5 µs) because every call is a full synced transaction with undo bookkeeping; the legacy update did no sync work.
-- **Observed field write** is one assignment while an effect observes the field and a collection that filters on that column. Observed queries are maintained incrementally from the replica's change sets (O(log n) per affected query); unobserved queries are computed on demand.
+- **Observed field write** changes a watched field while a collection filters on that column. Neither value matches `name: "never"`, so the measurement excludes inserting or removing a row.
 
 
 # Server benchmark results

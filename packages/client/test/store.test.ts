@@ -70,6 +70,33 @@ describe("collections", () => {
     expect([...team.issues].length).toBe(10);
   });
 
+  it("agrees on the visible window before, during and after observation", () => {
+    const { db } = setup({ issueCount: 5 });
+    const issues = db.team.get(ids.teamA)!.issues.where({ hidden: false });
+    const newest = issues.orderBy("updatedAt", "desc").first!;
+    expect(newest.title).toBe("Issue 4");
+    newest.hidden = true;
+    for (const query of [issues, issues.orderBy("updatedAt", "desc"), issues.orderBy("hidden"), issues.where({ title: "missing" })]) {
+      const matches = query.all;
+      for (const limit of [0, 1, 3, 10]) {
+        const page = query.limit(limit);
+        const check = () => {
+          const rows = page.all;
+          expect(rows.length).toBe(Math.min(limit, matches.length));
+          expect(page.first).toBe(rows[0] ?? null);
+          expect(page.count).toBe(rows.length);
+          expect(page.isEmpty).toBe(rows.length === 0);
+        };
+        expect(page.first).toBe(limit ? matches[0] ?? null : null);
+        check();
+        const stop = db.$reactivity.effect(() => void page.all);
+        check();
+        stop();
+        check();
+      }
+    }
+  });
+
   it("memoizes derived collections with plain filters", () => {
     const { db } = setup();
     expect(db.issue.where({ hidden: false })).toBe(db.issue.where({ hidden: false }));

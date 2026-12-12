@@ -170,6 +170,6 @@ With a MobX client, MobX's own `computed` and `autorun` work too.
 
 ## Performance notes
 
-- Observed queries are maintained incrementally from the replica's change sets (O(log n) per affected query). Unobserved queries are computed on demand.
-- One observed field write, with a filtered collection watching that column, costs about 11–25 µs on 10k–100k rows.
-- Client memory is about 177 bytes per row. See [Benchmarks](/docs/reference/benchmarks).
+- Observed field queries update as rows change. Finding a row's position uses binary search, but inserting or removing it can shift the rest of the list. A batch of changes can rebuild a sorted list.
+- Unobserved queries run when you read them. A direct `.first` with a field sort scans for the best match without sorting the list. Without a sort, it stops at the first match.
+- See [client benchmarks](/docs/reference/benchmarks#client) for measured update costs and memory per row.

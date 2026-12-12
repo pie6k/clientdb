@@ -63,9 +63,8 @@ function shallowEqual<T>(a: readonly T[], b: readonly T[]) {
 }
 
 /**
- * A live query. While observed it keeps its sorted result up to date from row changes in O(log n)
- * per change and notifies only when its visible window (respecting `limit`) changes. Unobserved, it
- * computes on demand.
+ * A live query. While observed it maintains sorted members and notifies only when its visible
+ * window changes. Unobserved, it computes on demand.
  */
 export class Query<E> implements Collection<E> {
   private members: RowState[] = [];
@@ -131,13 +130,27 @@ export class Query<E> implements Collection<E> {
     return low;
   }
 
-  private compute(): RowState[] {
+  private source(): Iterable<RowState> {
     const { table, spec } = this;
-    const source: Iterable<RowState> = spec.bucket ? table.bucket(spec.bucket.field, spec.bucket.key) : table.rows.values();
+    return spec.bucket ? table.bucket(spec.bucket.field, spec.bucket.key) : table.rows.values();
+  }
+
+  private compute(limit = Infinity): RowState[] {
+    if (limit === 0) return [];
+    // Observed queries keep the full list, in id order when there's no explicit sort.
+    const ordered = this.active || this.spec.sort.length > 0;
     const out: RowState[] = [];
-    for (const row of source) if (this.passes(row)) out.push(row);
-    // Without orderBy the order is unspecified: unobserved queries skip sorting (observed ones keep id order).
-    if (spec.sort.length || this.active) out.sort((a, b) => this.compareData(a.data, a.id, b.data, b.id));
+    for (const row of this.source()) {
+      if (!this.passes(row)) continue;
+      if (limit === 1) {
+        // A direct first read needs just the best match, not a sorted copy of every row.
+        const best = out[0];
+        if (!best || this.compareData(row.data, row.id, best.data, best.id) < 0) out[0] = row;
+      } else out.push(row);
+      if (!ordered && out.length === limit) break;
+    }
+    if (ordered && out.length > 1) out.sort((a, b) => this.compareData(a.data, a.id, b.data, b.id));
+    if (out.length > limit) out.length = limit;
     return out;
   }
 
@@ -227,9 +240,7 @@ export class Query<E> implements Collection<E> {
   rows(): readonly RowState[] {
     this.atom.report();
     if (this.active) return this.window();
-    const out = this.compute();
-    if (this.spec.limit !== null && out.length > this.spec.limit) out.length = this.spec.limit;
-    return out;
+    return this.compute(this.spec.limit ?? Infinity);
   }
 
   /* ------------------------------------------------------------------------------------------ */
@@ -251,8 +262,9 @@ export class Query<E> implements Collection<E> {
 
   get first(): E | null {
     this.ensureLoaded();
-    const rows = this.rows();
-    return rows.length ? (this.host.entityFor(rows[0]!) as E) : null;
+    this.atom.report();
+    const first = this.active ? this.window()[0] : this.compute(Math.min(1, this.spec.limit ?? Infinity))[0];
+    return first ? (this.host.entityFor(first) as E) : null;
   }
 
   get last(): E | null {
@@ -274,16 +286,16 @@ export class Query<E> implements Collection<E> {
   /** The number of rows in the result, counted up to `upTo` (unobserved: without building or sorting it). */
   private size(upTo: number): number {
     this.atom.report();
-    if (this.active) return this.window().length;
     const { table, spec } = this;
     const limit = Math.min(upTo, spec.limit ?? Infinity);
+    if (limit === 0) return 0;
+    if (this.active) return Math.min(this.members.length, limit);
     if (!spec.bucket && !spec.conditions.length) {
       const whole = spec.archived === "exclude" ? table.visibleCount - table.archivedCount : spec.archived === "only" ? table.archivedCount : table.visibleCount;
       return Math.min(whole, limit);
     }
-    const source: Iterable<RowState> = spec.bucket ? table.bucket(spec.bucket.field, spec.bucket.key) : table.rows.values();
     let count = 0;
-    for (const row of source) if (this.passes(row) && ++count >= limit) break;
+    for (const row of this.source()) if (this.passes(row) && ++count >= limit) break;
     return count;
   }
 

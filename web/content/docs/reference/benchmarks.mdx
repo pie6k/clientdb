@@ -129,7 +129,7 @@ Inline drains from many instances serialize on a transaction-scoped advisory loc
 
 - **Ingest** is the bootstrap path: rows as arrays, no entity objects.
 - **Create** is an optimistic local create: a transaction, an outbox entry and an undo record per call.
-- **Observed field write** is one assignment while an effect observes the field and a collection filtering on that column. Observed queries are maintained incrementally (O(log n) per affected query).
+- **Observed field write** is one assignment while an effect watches the field and a filtered collection. The new value still doesn't match the filter, so this measures notification and a filter check, not insertion into a sorted list.
 
 ## Running them
 
