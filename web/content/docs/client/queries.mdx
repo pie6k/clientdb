@@ -84,6 +84,8 @@ Every collection (`db.todo`, a `where(…)`, a relation like `project.todos`) ha
 | `isLoading` | `true` while missing rows are being fetched |
 | `preload()` | start fetching missing rows early, as an optimisation; returns a promise |
 
+`count` counts the rows returned, including the limit. With four loaded todos, `project.todos.limit(3).count` is `3` and `project.todos.count` is `4`. Check `status` before treating a count as final.
+
 ## Relations
 
 Relations are typed from the schema and indexed on the foreign key:

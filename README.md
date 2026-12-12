@@ -1,12 +1,12 @@
 # clientdb
 
-**End-to-end database setup for apps you and your agent will love.**
+**Use your Postgres data like local objects.**
 
-A type-safe, secure backend and frontend library that replaces all your data endpoints and client queries.
+Define who can read and change each model on your server. Your app reads a local copy, shows edits immediately and syncs them when it reconnects. Keep your Prisma writes and custom endpoints.
 
 Offline first · Optimistic updates · Realtime ready · No vendor lock-in · Works with any Node.js server · Undo built in
 
-[Documentation](https://clientdb.com/docs) · [Quick start](https://clientdb.com/docs/quick-start) · [How it works](https://clientdb.com/docs/how-it-works)
+[Documentation](https://clientdb.com/docs) · [Quick start](https://clientdb.com/docs/quick-start) · [Run the two-user example](examples/todos) · [How it works](https://clientdb.com/docs/how-it-works)
 
 ---
 
@@ -37,7 +37,7 @@ model Todo {
   authorId  String
 }
 
-// …and User, Project and Member, as you already have them
+// …and User, Project, Member and Comment, as in the quick start
 ```
 
 ```ts
@@ -45,9 +45,16 @@ model Todo {
 import { fromPrisma } from "@clientdb/prisma";
 import { prismaModels } from "@/generated/clientdb"; // written by the generator above
 
-// Auth models (Session, Account, …) never sync. Columns that look secret need a decision:
 export const schema = fromPrisma(prismaModels, {
+  sync: ["User", "Project", "Member", "Todo", "Comment"],
   omit: { User: ["passwordHash"] }, // stays on the server
+  models: {
+    User: { load: "eager" },
+    Project: { load: "eager" },
+    Member: { load: "eager", relations: { user: { mayBeUnreadable: true } } },
+    Todo: { load: "eager", relations: { author: { mayBeUnreadable: true } } },
+    Comment: { relations: { author: { mayBeUnreadable: true } } },
+  },
 });
 export type Schema = typeof schema;
 ```
@@ -92,7 +99,7 @@ export const todoRules = defineModelRules(schema, "todo", {
     // Members see todos that aren't private; a private todo is seen by its author and by admins
     return $.anyOf({
       shared: [todo.isPrivate.is(false), isMember(todo.project)],
-      author: todo.authorId.is($.viewer.id),
+      author: [todo.authorId.is($.viewer.id), isMember(todo.project)],
       admin: isAdmin(todo.project),
     });
   },
@@ -225,31 +232,11 @@ Normally, every endpoint checks permissions on its own, and every screen fetches
 
 Changes your server makes elsewhere, in server actions, webhooks or scripts, keep using Prisma as before. Postgres triggers pick them up and send them to every device that may see them. Server logic that must run with a device's change, such as a history entry or a check across rows, goes in `beforeCommit`, in the same transaction.
 
-## All accessible data, preloaded at once
+## Load small lists up front and large ones on demand
 
-This is why apps built with clientdb feel instant.
+The schema above loads the todos Maya can read when she opens the app. With IndexedDB, her next visit starts from that saved copy and fetches changes. Comments stay lazy: reading `todo.comments` loads them for just that todo.
 
-1. **Load everything once.** When Maya opens the app, her device downloads every row she may see and saves it. Next time it starts from that copy, and only fetches what changed.
-2. **It usually fits.** A team's tasks, a company's customers, a project's issues: thousands of rows, not billions. Even 100,000 rows take only about 17 MB in the browser.
-3. **Then everything is instant.** Reading data is a plain function call, and a change shows on screen in the same frame.
-4. **Too big? Load it in parts.** Some data is too much to send up front, like the comments on every todo. Leave that model lazy (the default) and only list the rest as eager: each todo's comments load the first time they're needed.
-
-```ts
-// src/sync/schema.ts
-import { fromPrisma } from "@clientdb/prisma";
-import { prismaModels } from "@/generated/clientdb";
-
-export const schema = fromPrisma(prismaModels, {
-  omit: { User: ["passwordHash"] },
-  models: {
-    User: { load: "eager" },
-    Project: { load: "eager" },
-    Todo: { load: "eager" },
-    // Comment stays lazy. Its relation says onDelete: Cascade in schema.prisma, so a todo's comments are deleted with it.
-  },
-});
-export type Schema = typeof schema;
-```
+For a larger dataset, use [a paged server query](https://clientdb.com/docs/client/queries#server-queries-rows-that-arent-on-the-device). A local `limit(50)` alone doesn't reduce the download. See [benchmarks](https://clientdb.com/docs/reference/benchmarks#client) for the measured cost of storing rows.
 
 ```ts
 // src/app/actions.ts

@@ -85,6 +85,34 @@ The session can carry everything a real `session()` callback returns:
 
 `connectClient(engine, { viewer, tenant, claims, readOnly, load, eviction })` from `@clientdb/server/testing` (also exported by `@clientdb/server`) is the lower-level piece `testEngine` uses: a client on an engine you set up yourself. `load: "lazy"` and `eviction` test a client that loads every model when read, as an admin panel would.
 
+## Why is this todo missing?
+
+Check three facts in order:
+
+1. Is `Todo` in the schema's `sync` list? Is there a read rule for `todo`?
+2. Would that rule let this viewer read this row? Run the actual rule on the server against the smallest example that should work:
+
+```ts title="test/todo-visibility.test.ts"
+import { MemoryData, RuleInterpreter } from "@clientdb/server";
+import { expect, test } from "vitest";
+import { permissions } from "../src/sync/permissions";
+
+test("a teammate sees a shared todo until they leave the project", async () => {
+  const data = new MemoryData();
+  data.put("project", { id: "launch" });
+  data.put("member", { id: "membership", projectId: "launch", userId: "bob", role: "member" });
+  const todo = data.put("todo", { id: "draft", projectId: "launch", authorId: "alice", isPrivate: false });
+  const rules = new RuleInterpreter(permissions, data);
+  const viewer = { id: "bob" };
+
+  expect(await rules.canRead("todo", todo, viewer)).toBe(true);
+  data.remove("member", "membership");
+  expect(await rules.canRead("todo", todo, viewer)).toBe(false);
+});
+```
+
+3. Has the browser loaded it? Check `db.$viewerId`, then the collection's `status`. A `partial` result isn't a complete list. Check filters and `limit`, then `await db.$sync()` to pick up committed changes. The in-memory test doesn't inspect your database or fetch anything.
+
 ## Checking rules without a database
 
 `compilePlan(schema, permissions)` compiles your read rules into the [access plan](/docs/server/access-plan); its `plan` is what clients receive, with each term named by its `$.anyOf` label or `defineRule` name (see [Inspecting the compiled rules](/docs/server/engine#inspecting-the-compiled-rules)). A rule that can't be routed throws `AccessCompileError` there, as it does when the engine is created, so a unit test that just builds the plan catches it in CI.

@@ -17,7 +17,7 @@ import { execFile } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
@@ -91,7 +91,7 @@ function appPath(title: string | undefined, lang: "ts" | "tsx") {
   return path.endsWith(`.${lang}`) || lang === "ts" ? path : path.replace(/\.ts$/, ".tsx");
 }
 
-function markdownSnippets(file: string, defaultApp: string): Snippet[] {
+export function markdownSnippets(file: string, defaultApp: string): Snippet[] {
   const text = readFileSync(file, "utf8");
   const page = relative(root, file);
   const snippets: Snippet[] = [];
@@ -294,7 +294,7 @@ async function main() {
   const filter = process.argv[2];
   await generateApps();
   const docs = [...files(join(root, "web/content/docs"), /\.mdx$/)];
-  const readmes = [join(root, "README.md"), ...readdirSync(join(root, "packages")).map((name) => join(root, "packages", name, "README.md")).filter(existsSync)];
+  const readmes = [join(root, "README.md"), join(root, "swift/README.md"), ...readdirSync(join(root, "packages")).map((name) => join(root, "packages", name, "README.md")).filter(existsSync)];
   const snippets = [
     ...[...docs, ...readmes].flatMap((file) => markdownSnippets(file, PAGE_APPS[relative(root, file)] ?? "todo")),
     ...(await landingSnippets()),
@@ -307,6 +307,11 @@ async function main() {
   const workers = Array.from({ length: Math.max(1, Math.min(availableParallelism(), 8)) }, async () => {
     for (let job = queue.shift(); job; job = queue.shift()) {
       const output = await typecheck(job.directory);
+      // Types alone don't catch invalid model selections, incomplete rules or a plan that can't compile.
+      const engine = job.variant.files.get("src/sync/engine.ts");
+      if (!output && engine?.snippet.page === "web/content/docs/quick-start.mdx") {
+        await import(pathToFileURL(join(job.directory, "src/sync/engine.ts")).href);
+      }
       for (const line of output.split("\n")) {
         const match = /^(.+?)\((\d+),(\d+)\): (error TS\d+: .*)$/.exec(line.trim());
         if (!match) continue;
@@ -330,4 +335,4 @@ async function main() {
   console.log("Every snippet type-checks.");
 }
 
-await main();
+if (process.argv[1] === fileURLToPath(import.meta.url)) await main();

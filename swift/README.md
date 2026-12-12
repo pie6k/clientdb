@@ -8,9 +8,10 @@ iOS 17 / macOS 14+, Swift 6. Linux builds and tests everything except the SwiftU
 
 ## Install
 
-1. In your server project, save this script as `scripts/export-schema.ts`:
+1. In your server project, save this script:
 
 ```ts
+// scripts/export-schema.ts
 import { writeFileSync } from "node:fs";
 import { exportSchema } from "@clientdb/schema";
 import { schema } from "../src/sync/schema";
