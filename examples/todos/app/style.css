@@ -1,0 +1,12 @@
+:root { font: 16px/1.5 system-ui, sans-serif; color: #202823; background: #f6f7f4; }
+main { max-width: 34rem; margin: 10vh auto; padding: 1rem; }
+header, label { display: flex; align-items: center; gap: .8rem; }
+output { margin-left: auto; color: #536456; font-size: .875rem; }
+button { cursor: pointer; min-width: 6rem; padding: .65rem; background: #255d43; color: white; border: 0; border-radius: .5rem; font-weight: 600; }
+button:disabled { opacity: .7; }
+h1 { font-size: 1.75rem; letter-spacing: -.04em; margin: 2rem 0 1rem; }
+ul { list-style: none; padding: 0; background: white; border-radius: .875rem; border: 1px solid #dde3db; }
+li + li { border-top: 1px solid #e9ece7; }
+label { padding: 1rem; cursor: pointer; }
+label:has(:checked) { text-decoration: line-through; color: #677369; }
+input { width: 1.25rem; height: 1.25rem; accent-color: #255d43; margin: 0; }

@@ -30,17 +30,17 @@ jobs:
           restore-keys: yarn-${{ runner.os }}-
       - run: yarn install --immutable
       - run: yarn workspace @clientdb/prisma generate
-      - run: yarn typecheck
-      - name: Next.js quickstart builds with cacheComponents (README route handler, live() client)
-        run: yarn workspace @clientdb/server test:next
-        env:
-          NEXT_TELEMETRY_DISABLED: "1"
       - name: Every TypeScript snippet in the docs, READMEs and landing page type-checks
         run: yarn docs:check
+      - run: yarn typecheck
       - name: Spec vectors are up to date
         run: yarn spec:generate && git diff --exit-code spec/
       - name: Chromium for the browser tests (IndexedDB, tabs)
         run: yarn playwright install --with-deps chromium
+      - name: Next.js quick start (offline edit, reload, sync and membership removal)
+        run: yarn workspace @clientdb/server test:next
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
       - run: yarn test
       - name: Real Prisma 5, 6 and 7 projects install the packed packages and run the documented setup
         run: yarn test:prisma-fixtures

@@ -34,6 +34,7 @@
     "test:prisma-fixtures": "node packages/prisma/fixtures/run.mjs",
     "spec:generate": "node --import tsx spec/tools/generate.ts",
     "docs:check": "node --import tsx docs-check/check.ts",
+    "example": "node --import tsx examples/todos/run.ts",
     "web": "yarn workspace @clientdb/web",
     "build": "yarn workspaces foreach --all --no-private --topological run build",
     "changeset": "changeset",
