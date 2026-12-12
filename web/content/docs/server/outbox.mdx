@@ -1,44 +1,76 @@
 ---
-title: "Capture queue and drain"
-navTitle: "Capture and drain"
-description: "How every write gets a gap-free position in the sync log without replication slots: a trigger-filled queue, drained in one serialized step that routes each change once."
+navTitle: "Change capture"
+title: How Postgres changes reach devices
+description: Trace a task update from a Postgres trigger through the sync log, then choose how to run capture, handle bulk changes and recover after a gap.
 ---
 
-<Callout type="note" title="Under the hood">
-You don't need this page to use clientdb. It explains how things work inside, for when you're curious or debugging. The short version is [How it works, in 5 pictures](/docs/how-it-works).
-</Callout>
+Install capture on the tables you sync, then keep using your existing writers. If a server job marks a task done with SQL or Prisma, Alice and Bob can see the checkmark without the job calling a second API to publish it.
 
-## The problem
+The job is still responsible for authorizing the write. Capture records what Postgres changed; it doesn't run clientdb's client-write rules on SQL from another writer. The server applies read permissions when deciding what each device receives.
 
-If a client has applied sync id N, no action with an id below N may become visible later; otherwise a slow transaction that committed out of order would be skipped forever. A `bigserial` assigned inside the transaction follows *start* order, not commit order, so it can't be the sync id. A per-tenant counter row would serialize all commits. Logical replication slots are unsafe on Neon (idle slots are dropped, branch restores delete them).
+## What needs to run?
 
-## The design
+By default the engine sets up the `clientdb` schema and capture triggers on first use. If the serving role shouldn't change tables, run `clientdb setup` during deployment and use `setup: "verify"` when serving. A new engine will refuse to serve if required triggers are missing. Use `--print-sql` to review the setup statements first.
 
-1. **Capture.** One statement-level trigger per synced table (installed by the engine, see [Postgres](/docs/server/postgres#schema-clientdb-and-the-capture-triggers)) appends each changed row's old and new routing values to `clientdb.changes`, in the writing transaction. The entry exists only if the transaction commits. Engine writes, Prisma writes, raw SQL and cascades inside Postgres all go through it. A statement over `bulkRows` rows writes one bulk marker instead.
-2. **Drain.** One step at a time takes the committed queue entries in order, against one `REPEATABLE READ` snapshot, and appends their log actions to `clientdb.log`, numbering them from `clientdb.head`. Steps from any number of processes serialize on the head row's lock; a step whose snapshot predates another's commit fails to serialize and retries. So positions follow the order in which changes became visible, and a hole can never appear behind a reader.
-3. **Routing, once.** The drain step computes, per change, the tokens its old and new values name, its parents' readers, exactly who reads it (token alternatives), and the interest addresses it touches, and stores them in the log entry. It also recomputes the tokens of viewers whose memberships the batch changed, and logs `tokens` actions for them. Sending then only intersects sets: no database read per recipient.
-4. **Stamps.** Every action carries its position as the row's stamp, and clients keep the newest copy of a row by stamp, so re-deliveries are no-operations and the order of actions inside a step doesn't matter for correctness.
+Triggers record changes even when no sync server is listening. Something still has to turn those records into updates for devices:
 
-## Two ways to run it
+| Deployment | When changes move |
+| --- | --- |
+| HTTP requests only | The fetch handler processes queued changes inline by default. After an idle period, the next sync request can pick up changes from a server job. |
+| Live connections | `createSyncServer` starts the engine's background loop by default. One instance takes the lead on processing the queue. All instances follow the log for their own connections. |
 
-**Inline, inside requests** (the default for the HTTP and Next.js handlers). Each push drains right after it commits, and each pull, load and revalidation drains before it reads. A quiet deployment needs no background process at all, and the steps from many serverless instances are safe to run concurrently, through a transaction-mode pooler too.
+Keep `inlineSequencing` enabled unless a background loop is running elsewhere. The background loop holds a Postgres session for its advisory lock and `LISTEN`; budget a connection for it in addition to connections for queries. The inline processing step uses a transaction-scoped lock and can run through a transaction pooler. See [Operations](/docs/server/postgres) for deployment details.
 
-**In the background** with `engine.start()`, woken by a Postgres notification. A write sends one `pg_notify` only when it finds the queue empty, so a burst of writes costs one notification; a 250 ms poll is the fallback. Use this with the [WebSocket server](/docs/transports/websocket). One process leads the drain (it holds a lease); other engine instances tail the log. You may then set `inlineSequencing: false` on HTTP handlers, though leaving it on is safe.
+## What happens when Alice checks a task?
 
-Measured numbers are on the [benchmarks](/docs/reference/benchmarks) page.
+### The write records enough to find the readers
 
-## Cost
+Postgres runs an `AFTER` trigger once per statement. It can see the sets of rows before and after the change. For an ordinary update, it matches rows by tenant and key and records the old and new values needed for routing in `clientdb.changes`.
 
-Per write transaction: your rows, plus one queue row per changed row, written by the trigger in the same commit (no extra fsync), and later one log row per change. No logical replication, no extensions.
+Why keep both? If Alice moves a task between projects, the new `projectId` tells the engine where the task belongs now. The old `projectId` tells it who might still have a copy to remove.
 
-## Bootstrap splicing
+The queue entry commits or rolls back with the write. Database cascades on captured tables pass through their triggers too. A changed primary key looks like a removal at the old key and an insertion at the new one. An update that leaves the key and every synced column unchanged queues no row change.
 
-A bootstrap reads the current head, then opens a `REPEATABLE READ` snapshot. Everything at or before the head committed before the snapshot began, so it is in the snapshot; everything after gets a larger position and arrives as a delta. Every row the bootstrap sends carries the head as its stamp, so an action seen twice is a no-operation.
+### The engine gives committed changes a sync order
 
-## Answers and the stream
+The engine takes a batch of committed queue entries, reads current rows and their parents, works out the readers and appends actions to `clientdb.log`. This step is called a **drain**. Removing the queue entries, appending actions and advancing the log's last position all happen in one transaction. If that transaction fails, the entries are still there to retry.
 
-Every load, revalidation, server query page and force sync answers at one position (its `stamp`). The client applies it only once its stream reached that position, asking with a barrier on a socket or a pull over HTTP. A barrier's answer carries the position the socket reached, past entries that weren't for it.
+A queue ID isn't a sync position. Alice's transaction can take the earlier ID and stay open while Bob's change to another task commits. A drain can see Bob's entry first. Alice's entry remains eligible once it commits, even though its ID is lower. Concurrent drains serialize advances to the log, giving devices one order to follow.
 
-## Log retention
+Don't use this log as an audit trail. Within a batch, the engine can combine edits to the same row, including successive title changes that leave its readers unchanged. It can send the latest title without reproducing every intermediate string. For a client transaction, the engine queues a confirmation marker after its writes so the originating device can retire its pending edit.
 
-The log grows with every write until `engine.prune()` deletes entries older than `retention.log` (see [The engine](/docs/server/engine#retention)). A device that was offline longer than that can't be caught up from the log: the server answers with `revalidate` before applying anything the device sent; the device revalidates what it holds (unchanged collections come back as `same`), resumes from the answer's position, and sends its unsent changes again (see [Wire protocol](/docs/reference/protocol#starting-over)). The ids of applied transactions, which keep a resend from applying twice, are kept longer: `retention.transactions`, 90 days by default (see [At most once](/docs/server/conflicts#at-most-once)).
+Postgres notifications wake the engine. The durable queue and log hold the data. If a notification is missed, the running loop checks again on a timer.
+
+## What if Bob connects halfway through a change?
+
+Bob's first download, or **bootstrap**, starts with a sync position, his access tokens and the read plan if he needs it. The default load includes readable rows of eager models, then follows eager relations and fetches readable parents. A lazy bootstrap starts with no model rows.
+
+The engine reads ordinary model pages in short, read-only `REPEATABLE READ` transactions. It returns the connection before sending each page, so a slow download doesn't hold one long database transaction open. The pages need not show the database at exactly the same instant.
+
+Every row carries the **starting** position. If Alice checks the task after Bob's download starts, an early page might show it unchecked and a later page might already show it checked. Catch-up starts from the original position in either case. Starting from the end of the download could skip Alice's change to a page Bob already received.
+
+## How much work does a bulk update create?
+
+`batchSize` and `bulkRows` control different costs. The first limits how many queue entries one drain takes (default 500). The second decides how much detail one SQL statement records (default 1,000 rows per table).
+
+If a job checks 5,000 tasks with one statement, the trigger can record one **invalidation** per affected tenant instead of 5,000 row changes. An invalidation tells devices to recheck affected data. `TRUNCATE` invalidates the whole model. Splitting the job into 5,000 single-row statements won't trigger the same optimization.
+
+This shifts work from the writer to readers. The trigger can narrow a bulk change to a set of access tokens when the rules allow it. If tasks inherit access through `$.canRead(task.project)`, the marker covers the model more broadly. Changes to a parent can also invalidate dependent models. Bulk changes to `member` can require recomputing access for every stored viewer in the tenant. Measure the reads after a large import as well as the write itself.
+
+## How does a returning device recover?
+
+| What the server finds | What Bob's device does |
+| --- | --- |
+| His position is still in the log and matches. | Catch up on relevant changes after that position. |
+| His position is older than the retained log. | Recheck the data he holds. Matching row digests let the server answer “same” without sending those rows again. |
+| His position is ahead of the log or its random suffix no longer matches. | Load afresh, keeping unsent writes. The suffix detects a restored database even if its log has grown back to the same number. |
+
+A missing trigger is different from a missed notification. Reinstalling the trigger captures **future** writes. It can't recreate an entry for a write that bypassed capture. For known affected task IDs, an authorized session with `forceSync: true` can use `db.todo.forceSync` to reread the rows and their eager children on that device. This doesn't rewrite the log or repair every other device.
+
+## How long should the server keep the log?
+
+Choose `retention.log` for how long you want [offline devices](/docs/storage) to catch up incrementally. The default is 30 days, with a minimum of one hour. A shorter window saves space but makes more returning devices recheck their data.
+
+Keep `retention.transactions` at least as long as the log. It defaults to the longer of 90 days and the log window. These IDs prevent duplicate writes after lost replies. `retention.archived` is separate: setting it can permanently delete archived application rows and cascade to their children. By default archived rows stay.
+
+The background leader prunes hourly. In a request-only deployment, schedule `engine.prune()` yourself. Retention settings alone don't run the cleanup.

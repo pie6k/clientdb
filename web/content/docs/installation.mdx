@@ -1,50 +1,33 @@
 ---
-title: "Installation"
-description: "Install the clientdb packages from npm."
+navTitle: "Installation"
+title: "Install clientdb"
+description: "Choose the packages that run in your browser, your server and your build."
 ---
 
-## Requirements
+To see a local edit first, [try two clients in Node](/docs/try). To connect a real app you need PostgreSQL, a server that can run the Node packages and a way to identify the signed-in user. The examples use Node.js 22+, TypeScript with strict checks and `@/` as an alias for `src/`.
 
-- Node 22 or newer
-- Postgres 14 or newer (CI runs 16 and 17)
-- TypeScript 5.5 or newer (the repo itself uses TypeScript 7)
-- Prisma 5, 6 or 7, if you use the Prisma integration (see [Prisma versions](/docs/schema/prisma#prisma-versions))
-
-## Add the packages
-
-For a Next.js app with Prisma and React:
+## Install the shared and browser packages
 
 ```bash
-npm install @clientdb/schema @clientdb/client @clientdb/server @clientdb/prisma @clientdb/react
+npm install @clientdb/schema @clientdb/client
 ```
 
-| Package | What it's for |
-|---|---|
-| `@clientdb/schema` | models, fields, relations and claims, shared by server and clients |
-| `@clientdb/client` | the database on the device; test helpers in `@clientdb/client/testing` |
-| `@clientdb/server` | permission rules, the sync engine, the route handler (`@clientdb/server/next`), test helpers (`@clientdb/server/testing`) and the `clientdb` command |
-| `@clientdb/prisma` | builds the schema from your Prisma models, and the generator that reads them (`clientdb-prisma`). It installs none of Prisma's packages: it works with the Prisma your app has |
-| `@clientdb/react` | `live()`, `useLive()` and `DatabaseProvider` |
-| `@clientdb/mobx` | instead of, or next to, `@clientdb/react`: makes the data MobX-observable (`mobx` is a peer dependency) |
+`@clientdb/schema` describes your models. `@clientdb/client` gives the browser local objects, live queries, writes, IndexedDB and HTTP sync. Its built-in signals work without a framework.
 
-In a monorepo, add `@clientdb/prisma` to the workspace that runs `prisma generate` too: Prisma runs its `clientdb-prisma` command from there (see [The generator](/docs/schema/prisma#the-generator)).
+For [React](/docs/client/reactivity) 18 or later, add `npm install @clientdb/react`. For an existing MobX app, install `@clientdb/mobx` and `mobx` and use your MobX React bindings to observe components.
 
-Without Prisma, leave out `@clientdb/prisma` and write the [schema in TypeScript](/docs/schema). The packages ship compiled JavaScript with types, so there's nothing to add to `next.config.ts`.
-
-The server package uses `pg` over TCP. Next.js route handlers run on Node.js by default, so no route segment config is needed; don't add `runtime` or `dynamic` exports (Next 16 rejects them with `cacheComponents`).
-
-## Licenses
-
-The packages that run in your app's clients (`schema`, `client`, `core`, `react`, `mobx`) are Apache-2.0. The server engine (`server`, `prisma`) is FSL-1.1-ALv2, which becomes Apache-2.0 two years after each release. Running the engine as the backend of your own app, commercial or not, is allowed. See [LICENSE.md](https://github.com/pie6k/clientdb/blob/main/LICENSE.md).
-
-## Working on clientdb itself
+## Install the server
 
 ```bash
-corepack enable                            # once; uses the Yarn version pinned in package.json
-yarn install
-yarn workspace @clientdb/prisma generate   # Prisma fixture client (needed by typecheck and Prisma tests)
-yarn typecheck
-yarn test                                  # server and Prisma tests need CLIENTDB_TEST_PG=postgres://…
-yarn spec:generate                         # regenerate spec vectors (CI checks they are current)
-yarn web dev                               # this website
+npm install @clientdb/server
 ```
+
+Keep the engine, permissions and `DATABASE_URL` on the server. The package includes the `clientdb` CLI and handlers for [Next.js](/docs/quick-start), [Fetch](/docs/transports/http) and [Node](/docs/transports/node). No separate sync service is required for HTTP.
+
+If Prisma manages your tables, install `@clientdb/prisma` too and [add the generator](/docs/schema/prisma). For a new schema without Prisma, [define the models directly](/docs/schema). In a monorepo, make sure the package that exports the schema can resolve its own dependencies.
+
+## Check versions and licenses
+
+Use [matching releases](/docs/versions) across packages. You normally don't install `@clientdb/core` separately. For iOS and macOS, follow [Swift setup](/docs/swift) instead of npm.
+
+Client, schema, core, React and MobX packages are Apache-2.0. Server and Prisma packages use FSL-1.1-ALv2. Review the [license terms](https://github.com/pie6k/clientdb/blob/cursor/sync-engine-v2-105e/LICENSE.md) if you plan to offer a competing service.

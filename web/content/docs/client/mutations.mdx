@@ -1,142 +1,154 @@
 ---
-title: "Writing data"
-navTitle: "Writing data"
-description: "Create, update, edit-then-save, delete and server logic with $action. Every write is optimistic and returns a handle you can await."
+navTitle: "Edit data"
+title: "Write and undo changes"
+description: "Add a todo, save or discard an edit, update several rows together, and handle a write the server turns down."
 ---
 
-Every write changes the data on the user's device immediately and is sent to your server in the background. Each returns a `TransactionHandle`, so you can await the server's verdict when it matters and ignore it when it doesn't. The examples use the todo app from the [quick start](/docs/quick-start).
-
-## Create
+When someone checks a box, the open count should drop on the same click. Call `update()` on the todo. The client changes the row and every list that depends on it, then sends the write in the background.
 
 ```ts
 import { db } from "@/sync/db";
 
-const todo = db.todo.create({ projectId, authorId: db.$viewerId!, title: "Write release notes" }); // visible at once
-```
-
-- Omitted fields take their defaults. A missing required field throws a `Validation` error synchronously.
-- The `id` is generated on the device, a UUIDv7, so the entity has it at once. A model whose id is declared `t.uuid({ prefix: "pay" }).id()` (or `id: { prefix: "pay" }` in `fromPrisma`) gets ids such as `pay_01932c…`. You may pass an `id` yourself.
-- Fields Postgres fills in (`.generated()`, or `@default(autoincrement())` with Prisma) can't be written: they're left out of the create and update types, and arrive with the server's row.
-- Rules never fill in a field: when a rule `enforce`s `authorId: $.viewer.id`, pass it yourself, as above.
-
-## Update
-
-```ts
-import type { Todo } from "@/sync/db";
-
-export async function rename(todo: Todo, title: string) {
-  const handle = todo.update({ title });
-  await handle.confirmed; // resolves when the server confirms, rejects with a TransactionError if it refuses
+export function toggleTodo(todoId: string) {
+  const todo = db.todo.get(todoId);
+  if (!todo) return;
+  return todo.update({ done: !todo.done });
 }
 ```
 
-The server checks an update against the model's `update` rules. Rules can give different fields to different people, as [field groups](/docs/server/permissions): any member may change `title` and `done`, only an admin `isPrivate`. An update that changes fields from several groups needs every one of them to allow it; otherwise it's refused as a whole, and the error names the field that wasn't allowed.
+The return value is a transaction handle. You can let the user keep working immediately. If the next step depends on the server accepting this change, await `handle.confirmed`. Awaiting `update()` itself doesn't wait for confirmation.
 
-## Edit, then save or revert
+## Add a todo
 
-Assigning a field records a draft: the entity shows the new value, but nothing is sent until you save. This suits forms.
+Use the project and author IDs, not the related objects. `create()` returns the new entity with its ID, so you can open its editor right away.
 
 ```ts
-import type { Todo } from "@/sync/db";
+import { db } from "@/sync/db";
 
-export function editTitle(todo: Todo, title: string) {
-  todo.title = title;
-  todo.isDirty; // true
-  todo.dirtyFields; // ["title"]
-}
-
-export function saveOrRevert(todo: Todo, save: boolean) {
-  if (save) {
-    todo.save(); // one transaction with the changed fields (or null if nothing changed)
-  } else {
-    todo.revert(); // drops the draft
+export function addTodo(projectId: string, title: string) {
+  const authorId = db.$viewerId;
+  if (!authorId || db.$session.readOnly) {
+    throw new Error("Sign in with write access to add a todo.");
   }
+  return db.todo.create({ projectId, authorId, title, done: false });
 }
 ```
 
-`todo.set({ … })` assigns several fields at once. Saving is explicit by default; `createDatabaseClient({ schema, autoSave: "microtask" })` saves field assignments automatically.
+Start the client with `await db.$ready()` or a [React provider](/docs/client/reactivity) before enabling the form. The server still checks the [write rules](/docs/server/permissions) for this project. If you need a handle for a create, wrap it in `db.$transaction()`.
 
-## Delete
+## Give the editor Save and Cancel buttons
 
-A hard delete removes the row and applies each referencing relation's `onDelete`: rows whose relation says `"cascade"` are deleted with it, `"setNull"` references are cleared, and a `"restrict"` reference refuses the delete:
+Assigning `todo.title` or calling `todo.set({ title })` starts a draft by default. The draft is visible everywhere that reads that entity, including the list behind the editor. It hasn't been queued for sync.
 
 ```ts
-import type { Todo } from "@/sync/db";
+import type { EntitiesOf } from "@clientdb/client";
+import type { schema } from "@/sync/schema";
 
-export async function remove(todo: Todo) {
-  const { handle, undoable, unloadedDescendants } = todo.delete(); // gone from the screen at once
-  todo.isDeleted; // true
-  return { handle, undoable, unloadedDescendants };
-}
+type Todo = EntitiesOf<typeof schema>["Todo"];
 
-export async function removeUndoably(todo: Todo) {
-  await todo.delete({ ensureUndoable: true }); // loads cascading comments not on the device first, then deletes
+export function editTitle(todo: Todo) {
+  return {
+    change(title: string) {
+      todo.title = title;
+    },
+    save() {
+      return todo.save();
+    },
+    cancel() {
+      todo.revert();
+    },
+  };
 }
 ```
 
-Deletes can be undone, restoring the subtree with the original ids. Undo is only complete if the subtree was on the device, which `undoable` reports: a todo's comments are lazy, so they may not be. `ensureUndoable: true` fetches what's missing before deleting, so the row disappears after that round trip instead of at once.
+Use `todo.isDirty` to enable Save and `todo.dirtyFields` to highlight edits. `save()` returns `null` without a draft. Otherwise it clears the draft and returns a handle. `revert()` discards unsaved changes, revealing the current underlying values, including any edits that synced while the form was open.
 
-Models declared with `archivable: true` can also be archived (`todo.archive()`, `todo.unarchive()`, `todo.isArchived`): hidden everywhere, kept in the database. See [Archive vs delete](/docs/server/archive-delete).
+`update()` saves the row's other draft fields too. If checking a box shouldn't submit an unfinished title, keep the title in form state until Save. For editors that never need Cancel, `autoSave: "microtask"` saves assignments together per row at the next microtask.
 
-## The transaction handle
+## Finish a whole checklist together
+
+Load the entire project list before starting the transaction. Otherwise “Mark all done” could change only the rows already on this device.
 
 ```ts
-import type { TransactionRejection } from "@clientdb/client";
-
-interface TransactionHandle {
-  readonly id: string;
-  readonly status: "pending" | "sent" | "confirmed" | "rejected";
-  readonly sent: Promise<void>;
-  readonly confirmed: Promise<void>; // rejects with TransactionError
-  readonly rejection: TransactionRejection | null;
-}
-```
-
-Writes are batched per microtask; `db.$flush()` sends them now. To send several writes as one atomic transaction, see [Transactions and undo](/docs/client/transactions).
-
-## Server logic with `$action`
-
-clientdb doesn't run business logic on the server for you. Logic that must run there (charging a card, sending an email, checks across many rows) stays in your own server actions, tRPC procedures or API routes, writing with Prisma. The engine's [capture triggers](/docs/server/postgres#writes-from-your-server) bring those writes to every device.
-
-Wrap the call in `db.$action`. It runs your function, then waits for a sync that started after the function returned, so the rows it wrote are on this device when the promise resolves:
-
-```tsx title="src/app/projects/InviteButton.tsx"
-"use client";
 import { db } from "@/sync/db";
-import { inviteTeammate } from "./actions"; // a server action: writes the member with Prisma, sends the email
 
-export function InviteButton({ projectId, email }: { projectId: string; email: string }) {
-  return (
-    <button
-      onClick={async () => {
-        await db.$action(() => {
-          return inviteTeammate(projectId, email);
-        });
-        // the new member is in db.member now
-      }}
-    >
-      Invite
-    </button>
-  );
+export async function finishChecklist(projectId: string) {
+  await db.$ready();
+  const open = db.todo.where({ projectId, done: false });
+  await open.preload();
+  if (open.status !== "complete") throw new Error("Checklist is incomplete.");
+
+  const handle = db.$transaction(() => {
+    for (const todo of open.all) {
+      todo.done = true;
+    }
+  });
+  await handle.confirmed;
 }
 ```
 
-It resolves to your function's result and rejects with its error. If only the sync afterwards fails, it still resolves: the client retries in the background and reports the error through `$status` and `onError`.
+The callback is synchronous. Assignments inside it are saved automatically. A thrown error rolls back the transaction locally; a server rejection rolls it back after the fact. Nested transactions share the outer handle. Do asynchronous work before the callback or after it returns.
 
-To show the outcome before the server answers, pass `optimistic`. The writes inside it change rows on this device only: never sent, stored or undoable. They're undone if your function fails, and replaced by the synced rows once they arrive:
+This changes the todos in the list at the moment you run the callback. A todo another user adds later won't be included.
 
-```ts title="src/app/projects/completeAll.ts"
-import { db, type Todo } from "@/sync/db";
-import { completeTodos } from "./actions"; // a server action that marks the todos done and notifies the project
+## Undo a saved edit
 
-export function completeAll(todos: readonly Todo[]) {
-  return db.$action(
-    () => {
-      return completeTodos(todos.map((todo) => todo.id));
+`db.$undo()` makes a compensating write. It works even after confirmation. If a teammate renamed a todo after your edit, undo leaves that title alone and reports the skipped field.
+
+```ts
+import { db } from "@/sync/db";
+
+export function undoLastEdit() {
+  const result = db.$undo();
+  if (!result) return;
+  for (const change of result.skipped) {
+    console.info("Kept a newer change", change.model, change.id, change.field);
+  }
+  return result.handle;
+}
+```
+
+Use `db.$canUndo` and `db.$canRedo` to enable buttons. A new undoable edit clears redo. Use `db.$undoGroup()` when several independent transactions should take one click to undo. They can still succeed or fail separately.
+
+## Archive or delete
+
+For models with `archivable: true`, `archive()` hides a row from normal lists and `unarchive()` brings it back. A completed todo usually just needs `done: true`.
+
+`delete()` removes the row immediately. Its result includes `handle` and `undoable`. Deleting a project can also delete todos if the relation uses `onDelete: "cascade"`. If some of those lists aren't loaded, the client can't reconstruct them for undo.
+
+```ts
+import { db } from "@/sync/db";
+
+export async function deleteProject(projectId: string) {
+  const project = db.project.get(projectId);
+  if (!project) return;
+  const result = await project.delete({ ensureUndoable: true });
+  await result.handle.confirmed;
+  return result.undoable;
+}
+```
+
+This version waits for missing cascading children before removing the project. It doesn't override a relation that restricts deletion. See the [Client API](/docs/reference/client) for the delete options.
+
+## When the server owns the write
+
+If your backend already has a “finish checklist” endpoint, use `db.$action()` to run it and then sync its effects. Don't send the same update as a second client transaction.
+
+```ts
+import { db } from "@/sync/db";
+
+export async function finishOnServer(projectId: string) {
+  await db.$action(
+    async () => {
+      const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/finish`, {
+        method: "POST",
+      });
+      if (!response.ok) throw new Error("Couldn't finish the checklist.");
     },
     {
-      optimistic: () => {
-        for (const todo of todos) {
+      optimistic: (preview) => {
+        const open = preview.todo.where({ projectId, done: false });
+        for (const todo of open.all) {
           todo.update({ done: true });
         }
       },
@@ -145,51 +157,4 @@ export function completeAll(todos: readonly Todo[]) {
 }
 ```
 
-`optimistic` also receives the client with its write methods (`optimistic: (db) => { … }`), so a read-only client can show a preview too.
-
-## Read-only clients
-
-A client created with `readOnly: true` only reads: its types have no `create`, `update`, `delete`, drafts, transactions or undo, and a write that gets through anyway throws a `ReadOnlyError` before anything changes. Use it for screens that must never write, such as an admin panel that browses every customer:
-
-```ts title="src/sync/adminDb.ts"
-"use client";
-import { createDatabaseClient } from "@clientdb/client";
-import { schema } from "./schema";
-
-export const adminDb = createDatabaseClient({ schema, url: "/api/admin/sync", readOnly: true });
-```
-
-A session can be read-only too: when your server's `session()` callback returns `readOnly: true` (a suspended account, say), the server refuses its writes, and `db.$session.readOnly` turns `true`, so the client throws `ReadOnlyError` instead of showing writes the server would undo.
-
-## Custom entity classes
-
-Entity classes are generated at runtime from the schema, with field accessors and relations on a shared prototype, and rows stored compactly as arrays. Extend them with ordinary classes:
-
-```ts title="src/sync/db.ts"
-"use client";
-import { Model, createDatabaseClient } from "@clientdb/client";
-import { schema } from "./schema";
-
-export class Todo extends Model(schema, "todo") {
-  get isMine() {
-    return this.authorId === db.$viewerId;
-  }
-
-  toggle() {
-    return this.update({ done: !this.done });
-  }
-}
-
-export const db = createDatabaseClient({ schema, models: { todo: Todo } });
-
-// Makes relations return your classes everywhere (project.todos → Todo[]). List the same classes here and in
-// `models`: a class in only one of them is a type error, since relations and db.todo would disagree.
-declare module "@clientdb/client" {
-  interface Register {
-    schema: typeof schema;
-    models: { todo: Todo };
-  }
-}
-```
-
-Instances are created by the client (`db.todo.create(…)`), never with `new`. Getters on custom classes are reactive like everything else.
+The preview changes only this device. It disappears if the callback throws or when a successful sync replaces it. If only the follow-up sync fails, the action still resolves and the client retries sync. The callback itself isn't queued for offline delivery. For queued writes and rejection handling, see [Offline use](/docs/storage) and [Errors](/docs/reference/errors).

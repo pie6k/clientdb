@@ -1,68 +1,53 @@
 ---
-title: "Security checklist"
 navTitle: "Security checklist"
-description: "What clientdb protects on its own, and the settings and habits a production app needs on top: sessions and tokens, cookies and other sites, rules, limits and devices."
+title: Production security checklist
+description: Use your existing sign-in, limit what each project member can read and change, and clear local data before another person uses the device.
 ---
 
-clientdb decides what each viewer receives and may write from your rules, and refuses everything else. A few things are yours to get right. The examples use Framecast, a video-hosting app with teams, subscriptions and license keys.
+Alice signs in on a shared laptop and opens a project checklist. Bob should see the same todos on his own device only if he's a member. When Bob later borrows Alice's laptop, he shouldn't see her private projects, even for a moment.
 
-## Who the viewer is
+Those are two separate checks. The server decides what it sends to each person. Your sign-out flow deals with what the browser already has.
 
-The `session` callback is the only place the server learns who is signed in. Everything else trusts what it returns.
+## Use your existing sign-in cookie
 
-- **Verify tokens with an audience.** `verifyJwt({ jwks, audience })` only accepts tokens issued for your app. Without `audience`, a token your auth provider issued for another of your apps signs that user in here too. Set `issuer` as well when your provider documents one.
-- **Use long, random secrets.** `tokens.secret` and `verifyJwt({ secret })` need at least 32 characters (`openssl rand -base64 32`). Anyone who learns the secret can mint a session for any user, so keep it in an environment variable, never in client code.
-- **Keep tokens short-lived.** Sync tokens last `ttlSeconds` (300 by default). Their claims and read-only flag hold until they expire, and a live socket checks its session again at that interval. When you revoke access, clients notice within one interval.
-- **Signed-out visitors** get a session only with `anonymous: true`, and then see only rows whose rule includes `$.public`, and can't write.
+- Serve `/api/sync` on the app's origin over HTTPS. The browser sends the existing session cookie. Keep it `Secure` and `HttpOnly`, with a `SameSite` policy appropriate to your sign-in flow.
+- In `session(request)`, ask your auth library to verify the session. Return the corresponding `user` row ID as `viewer`. Don't accept a viewer, role or project membership from a URL, a client ID or a request body.
+- Return `null` for a missing or expired session. The default response is `401`. Leave `anonymous` off for a private checklist. If you enable it, signed-out sessions are read-only and can read rows allowed by `$.public`.
+- Set claims only from trusted data. If Alice picks a project, verify her membership before treating that choice as a grant. A claim says what the server asserted, not whether a `member` row still exists.
 
-## Cookies and other sites
+Keep the sync route same-origin unless you need another host. For credentialed cross-origin requests, allow only specific trusted origins. Keep the handler's JSON-only POST check and `no-store` responses intact. If you use short-lived sync tokens, keep their signing secret server-side and account for the time until existing tokens expire. See [authentication](/docs/server/auth) and [HTTP](/docs/transports/http).
 
-A browser attaches your app's cookies to requests that other sites make. clientdb guards against the two ways that could matter:
+## Scope access to the project
 
-- `POST` bodies must be `Content-Type: application/json`, and other bodies get 415. A form on another site can't send JSON without a CORS preflight, so it can't push writes as the viewer.
-- A WebSocket opened by a page on another origin is refused (403) when it was authenticated by cookies, unless `cors` allows that origin. With a sync token in `?token=` it is accepted, because another site can't get the viewer's token.
+Review the data Bob can receive, including fields no screen displays. A hidden column or a client-side filter doesn't limit a download.
 
-On your side:
+| Model | Check before shipping |
+| --- | --- |
+| `user` | Expose only the profiles the viewer needs. If colleagues can see Alice's name but only Alice can see her email, restrict the email field and give it its own read rule. |
+| `member` | Limit who can see the roster. Reserve invitations, removals and role changes for authorized project admins. Bob must not be able to make himself an admin. |
+| `project` | Check for a membership connecting this project to `$.viewer.id`. Membership in one project must not grant access to another. |
+| `todo` | Base reads on access to the parent project. Check membership on creation. Let ordinary members edit the title and completion state without letting them change the project or author. |
 
-- Set session cookies `SameSite=Lax` (or `Strict`), `Secure` and `HttpOnly`.
-- List only your own origins in `cors`. `credentials: true` needs explicit origins; a function origin that returns true for anything has the same effect as `"*"`.
+Give each operation its own [permissions](/docs/server/permissions). An update must satisfy the rule for each changed field before **and** after the change. `create.enforce` checks a submitted value, such as the author's ID; it doesn't fill it in. Decide separately who may delete, archive or unarchive.
 
-## Tokens in URLs
+Keep credentials out of the synced schema. With Prisma, use `omit` for secrets and `serverOnly` for models the rules need but clients should never receive. Authorize server actions and direct database writes separately. Capture triggers propagate committed changes; they don't apply client write rules. `engine.systemWrite()` skips those rules too.
 
-Browsers can't set headers on WebSockets, so the browser client sends its token as `?token=` on the `/live` socket. The server reads `?token=` on WebSocket upgrades only, and the Swift client sends a header there too. URLs end up in access logs:
+### Check the tenant boundary
 
-- give the socket short-lived [sync tokens](/docs/transports/websocket#live-updates-on-another-host) rather than your auth provider's long-lived ones, so a logged token expires within minutes;
-- keep query strings of the `/live` path out of your proxy's logs.
+Prisma and other external tables use the `default` tenant. Leave `tenant` out of the session and express project isolation in the rules. With engine-owned tables, derive `tenant` on the server. Never issue `*` to a client; it's reserved for cross-tenant system work. Optional `rowLevelSecurity` adds a Postgres check on engine-owned tables. Use a role without superuser or RLS bypass privileges. You still need membership rules within each tenant.
 
-## Rules and fields
+## Set limits that fit offline edits
 
-- A Framecast license's `key` belongs to its customer and to billing staff. Mark it `.restricted()` with a field rule: other team members still get the license, without the key, and they can't change the key or even name it in an update. With Prisma, `omit` keeps a column on the server altogether.
-- Models that clients never need, such as an audit log, are `serverOnly`: rules can read them, clients never receive them.
-- The server checks every written value against its field: type, enum values and nullability. A `validate` callback is for business rules, like "seats must be positive".
-- Archives are stamped with the server's time and the signed-in user, so archiving a row can't make retention delete it early.
-- The compiler refuses rules it can't route exactly; read the message rather than reshaping the rule until it compiles.
+- Use server-side `readOnly` for viewers who shouldn't write. A session's `load` defaults to `"schema"`. Choose `"lazy"` to prevent startup and whole-model downloads, and match the client setting. Grant `"all"` or `forceSync` only when needed. These settings don't replace row permissions.
+- Enable server queries only for the filters and operators you need. Set `query.maxLimit` for the largest page. Add request rate limits at your host; a page size doesn't limit the number of requests.
+- Test a device reconnecting with a full queue of edits. One pull can carry all of them. The default `bodyLimit` is 16 MiB; a smaller proxy limit wins. A `413` won't go away by retrying the same body. Monitor refusals separately from server errors and redact cookies, tokens and row contents from logs.
 
-## The database
+## Clear the laptop before handing it over
 
-- Run the engine as a role that owns clientdb's tables and the tables it syncs, not as a superuser. Superusers bypass [row-level security](/docs/server/postgres#row-level-security).
-- When a database constraint refuses a write, clients get `Conflict` or `Validation` with a plain message; the details are logged on the server.
+With IndexedDB, `db.$ready()` can resolve from local data before the server checks the cookie. The client drops a previous viewer's data when it learns the viewer changed. An offline browser can't learn that yet. On shared devices, consider leaving persistence off if a fresh sign-in matters more than offline reloads.
 
-## Downloads
+1. Stop new edits. Check `db.$pendingCount`. Offer to sync and wait for confirmation, or explicitly warn that clearing discards unsent edits. Clearing can't undo a write already committed.
+2. Hide the checklist and stop reads that could restart sync. End the app's sign-in session and await `db.$clear()` before showing another account. `db.$close()` stops syncing but doesn't erase storage.
+3. Clear any app caches too. Test with two tabs. Coordinated tabs sharing storage clear together; handle independent clients and separate storage names yourself. Clear or isolate storage on tenant switches even if the user ID stays the same.
 
-Return `load: "lazy"` from `session()` for sessions that may read far more than they should download, such as staff: the server then refuses bootstrap rows and whole-model reads for them, whatever their client asks for (see [Load modes](/docs/guides/load-modes)). Return `forceSync: true` only for sessions that should be able to [repair rows](/docs/guides/force-sync).
-
-## Limits
-
-clientdb doesn't rate-limit. Put limits in your proxy or platform, per IP and per signed-in user, on:
-
-- the transactions of `POST …/pull` and of the WebSocket (writes);
-- `POST …/query` (server queries; `maxLimit` in the query rules caps the page size);
-- `POST …/force-sync` (staff repairs, when sessions allow `forceSync`; each call takes at most 100 ids, and one viewer's calls run one at a time per process);
-- `GET …/token` and new WebSocket connections.
-
-Lower `bodyLimit` (16 MiB by default) to what your largest transaction needs.
-
-## Devices
-
-- Local data isn't encrypted: IndexedDB in browsers, SQLite in the Swift client, protected by the operating system. Call `await db.$clear()` on sign-out so the next person on a shared computer doesn't inherit the data.
-- Any script running on your pages can read what the viewer reads, local data included. A Content Security Policy that blocks inline and third-party scripts limits what an injected script can do.
+Finally, remove Bob's membership while he's offline. On reconnect, check that the private todos disappear and that a refused edit is explained to Bob. Revocation can't recall copies already saved elsewhere. If a field must never be available offline, keep it off the device. See [offline storage](/docs/storage) and [operations](/docs/server/postgres).

@@ -1,111 +1,28 @@
 ---
-title: "Force sync: read rows again from the database"
-navTitle: "Force sync"
-description: "Staff can force a sync of rows they suspect: the server reads them straight from Postgres for the caller, and the device replaces what it holds of them."
+navTitle: "Refresh specific rows"
+title: "Refresh specific rows with forceSync"
+description: "Check a known task against Postgres without reloading the entire app."
 ---
 
-Every write to a synced table reaches the devices that may see it: the engine's capture triggers record it in the write's own transaction (see [Writes from your server](/docs/server/postgres#writes-from-your-server)). `forceSync` is for when someone still doubts what a device shows, for example in a support session: the server reads the rows straight from the database, as this viewer may read them now, and the device applies the answer as a revalidation of those rows. Rows the answer doesn't return are dropped from the device.
+After an import, an operator may need to verify a particular task even if it isn't in the current list. For normal updates use `db.$sync()` to catch up on changes. For a search whose matching rows may have changed, call `refresh()` on the server query. Use `forceSync` when you know the row IDs and want the server to read them again.
 
-It fixes nothing on the server and sends nothing to other devices. Writes that bypassed the triggers (a session with `session_replication_role = replica`, a dump restore) are better fixed at the source: a bulk `UPDATE` through Postgres is captured as one invalidation, and every device revalidates the model.
+## Allow direct reads for selected sessions
 
-The examples use Framecast from the [API overview](/docs/public-api-overview): staff run the admin panel (`adminDb`), customers the dashboard (`dashboardDb`).
+The session must grant `forceSync: true`. Without it the server refuses the request with `NotAllowed`. Set the flag only after verifying the viewer's role in your [session callback](/docs/server/auth). It lets the client request this operation; it doesn't expand which rows or fields it can read.
 
-## Allow it in the session
+## Check one task or a batch
 
-Force sync is off for every session until your session callback allows it:
+```ts
+import { db } from "@/sync/db";
 
-```ts title="src/sync/session.ts"
-import type { SyncSession } from "@clientdb/server";
-import { auth } from "@/lib/auth";
-import { getStaffLogin } from "@/lib/staff";
-import { staffClaim } from "./claims";
-
-export async function getSyncSession(request: Request, options: { asStaff: boolean }): Promise<SyncSession | null> {
-  const session = await auth.api.getSession({ headers: request.headers });
-  if (!session) {
-    return null;
-  }
-  const staffLogin = options.asStaff ? await getStaffLogin(session.user.id) : null;
-  const isStaff = staffLogin !== null;
-  return {
-    viewer: session.user.id,
-    claims: [staffClaim(isStaff)],
-    load: isStaff ? "lazy" : "all", // see Load modes
-    forceSync: isStaff,
-  };
+export async function refreshTasks(ids: readonly string[]) {
+  const result = await db.todo.forceSync(ids);
+  return result.missing;
 }
 ```
 
-Why it's opt-in:
+If you already have an entity, use `await task.forceSync()`. For IDs, the model method splits large requests according to the server's `limits.forceSyncIds`. Wait for the response before checking the objects again. A row that isn't found and one that isn't readable both appear in `missing`. Show “No longer available,” not “Deleted.”
 
-- Each call reads a row and its eager-relation cascade from the database, bypassing the stream: work no reader should be able to trigger in a loop.
-- Customers get correct rows through the stream; it's staff who need to be sure what they look at is current.
+## What comes back?
 
-## Call it from the admin panel
-
-```tsx title="src/app/admin/customers/[email]/ForceSyncButton.tsx"
-"use client";
-import { observer } from "mobx-react-lite";
-import { toast } from "@/components/toast";
-import type { AdminUser } from "@/sync/types";
-
-export const ForceSyncButton = observer(function ForceSyncButton({ customer }: { customer: AdminUser }) {
-  return (
-    <button
-      onClick={async () => {
-        const { missing } = await customer.forceSync();
-        toast.success(missing.length ? "This customer no longer exists" : "Read again from the database");
-      }}
-    >
-      Force sync
-    </button>
-  );
-});
-```
-
-`customer.forceSync()` reads the customer and every row under them through `eager: true` relations again: the same rows that loading the customer delivers (their memberships, subscriptions, licenses, devices, payments and refunds).
-
-For rows you have ids of, whether they're on the device or not:
-
-```ts title="src/app/admin/payments/forceSyncPayments.ts"
-import { adminDb } from "@/sync/adminDb";
-
-export async function forceSyncPayments(paymentIds: string[]) {
-  const { missing } = await adminDb.payment.forceSync(paymentIds); // at most 100 ids
-  return missing;
-}
-```
-
-Both resolve once the rows are on this device, with `missing`: the requested ids that don't exist, or that this viewer can't read. The server answers both alike, so a hidden row can't be told from a missing one. Both methods exist on read-only clients: reading isn't a write.
-
-## What the server does
-
-1. Refuses unless the session has `forceSync: true` (403 `NotAllowed`; the client rejects with `NotAllowedError`, `permission: "forceSync"`). More than 100 ids is refused with `400 Validation`.
-2. Reads the rows and, down `eager: true` relations, their children (up to `cascadeRowLimit`, 5,000 by default), with the parents they need to be readable, as the caller may read them now.
-3. Answers with them, the head it read at, and `missing`. The client waits until its stream reached that position, then applies the answer authoritatively: newer copies stay, and requested ids the answer doesn't return are removed.
-
-Rate-limit `POST …/force-sync` at your proxy along with the other routes (see [Security](/docs/guides/security)).
-
-## From server code
-
-The same read from a job or a test, with any session that allows it:
-
-```ts title="scripts/readCustomer.ts"
-import { createSession } from "@clientdb/server";
-import { engine } from "@/sync/engine";
-
-export async function readSubscription(subscriptionId: string, staffUserId: string) {
-  const session = createSession(staffUserId, { forceSync: true });
-  return engine.forceSync(session, { model: "subscription", ids: [subscriptionId] });
-}
-```
-
-
-## Swift
-
-```swift
-let outcome = try await customer.forceSync()
-let payments = try await db.payments.forceSync(paymentIds) // at most 100 ids
-```
-
-A refused call throws `SyncError.notAllowed(permission: .forceSync, message:)`.
+The server evaluates access now and returns the requested rows with their eager children, not every related collection. The client reconciles those answers with its local state. An optimistic edit may still be visible: use the write's `confirmed` promise for proof it committed. For request details see [the wire protocol](/docs/reference/protocol).

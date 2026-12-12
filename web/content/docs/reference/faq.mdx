@@ -1,62 +1,37 @@
 ---
-title: "FAQ and limits"
-navTitle: "FAQ"
-description: "Common questions, and what clientdb deliberately doesn't do (yet)."
+navTitle: "Common questions"
+title: "Is clientdb a fit for my app?"
+description: "Decide what belongs on the device, what stays on the server and which parts of an existing app can stay as they are."
 ---
 
-## Do I need WebSockets?
+## Is this a cache of API responses?
 
-No. The [Next.js handler](/docs/transports/http) syncs over plain HTTP: on load, on focus, after writes and on an interval. Add the [WebSocket server](/docs/transports/websocket) when you want instant push; both share the same log.
-
-## Does it work on Vercel and Neon?
-
-Yes. Route handlers run on Node.js by default (no `runtime` export needed); use a small pool; the request path works through Neon's pooled URL. Run `clientdb migrate` (when you use it) over a direct connection. There are no replication slots, so Neon branch restores and scale-to-zero are fine. See [Postgres and Neon](/docs/server/postgres).
+No. The client stores rows with identities and relationships. A checklist and its open count can share a task even if those views never made the same request. Editing the task changes both. You still choose which rows to load, and an incomplete local set can't answer a global count. See [how sync works](/docs/how-it-works).
 
 ## Do I have to move my data?
 
-No. With Prisma, rows stay in Prisma's tables, and rows that existed before clientdb are read from them like any other: there is nothing to adopt. The engine keeps its bookkeeping in its own schema, `clientdb`, and adds one capture trigger per synced table.
+With [Prisma](/docs/schema/prisma), the engine can use your existing Postgres tables. It needs its own sync schema and change-capture triggers in that database. If you can't install those, resolve that constraint first. For new tables, you can [describe models directly](/docs/schema).
 
-## What if my server code writes with Prisma directly?
+## Will my current jobs and endpoints still work?
 
-That works without any clientdb calls in your write code. The engine installs a capture trigger on every synced table, and Postgres records every changed row in the write's own transaction: Prisma writes (nested and `*Many` included), raw SQL, other services and `ON DELETE CASCADE`. The engine syncs them on the next pull or push, or immediately when `engine.start()` runs. A statement that changes more than 1,000 rows of a table becomes one invalidation, and devices revalidate. See [Writes from your server](/docs/server/postgres#writes-from-your-server).
+Yes. Committed changes to mapped tables can originate in jobs, Prisma or SQL. The sync engine doesn't authorize your own endpoints for you. Keep their existing checks. [Adopt a read-only screen](/docs/thinking-in-clientdb) if you don't want devices submitting edits yet.
 
-## Where does server-side business logic go?
+## Do I need WebSockets or a separate service?
 
-In your own server actions, tRPC procedures or API routes, writing with Prisma as usual. On the device, wrap the call in `db.$action(…)`: it resolves once what the action wrote has synced to this device. See [Server logic with `$action`](/docs/client/mutations#server-logic-with-action).
+No. [HTTP](/docs/transports/http) can process captured changes inside requests, including in a [Vercel deployment backed by Neon](/docs/guides/deploy-vercel-neon). Add [WebSockets](/docs/transports/websocket) for server-pushed updates. The app still needs a server to authenticate users and a Postgres connection.
 
-## How is this different from caching API responses?
+## Can people use the app offline?
 
-There are no per-endpoint queries to keep fresh. Each client holds a replica of exactly the rows it may read, and the server pushes precise deltas, including when access changes. Reads never wait on the network.
+They can use data already on their device. [IndexedDB](/docs/storage) can preserve it and queued edits across reloads. Your app must still make its own assets available offline. A remote search, sign-in or custom server action needs a connection.
 
-## Can a client see data it shouldn't, even briefly?
+## What if two users edit the same field?
 
-The engine never sends a row to a user whose groups don't include it, and a [restricted field](/docs/server/permissions#restricted-fields) only to users its field rule allows. Rows that leave a device go as id-only deletes. Property tests check this against a reference implementation of the rules after every simulated step.
+For ordinary accepted updates, the later database write sets the value. Another person's edit to a different field isn't overwritten by a one-field patch. Don't rely on this for money transfers, stock limits or character-by-character document editing. See [conflicts](/docs/server/conflicts).
 
-## What happens when two people edit the same field?
+## Can a user see a row after access changes?
 
-The last write committed on the server wins, per field, on every client. Edits to different fields of the same row never conflict. See [Conflicts](/docs/server/conflicts).
+An offline device can't learn about a revocation until it reconnects. On sync the device removes data it may no longer read. Never send fields that must remain private even on a previously authorized device. See [access changes](/docs/server/access-plan) and [deployment checks](/docs/guides/security).
 
-## What about old app versions?
+## Does this require React?
 
-They keep working when the deploy only added models: the server sends them the models they know, and `db.$version` is `"updateAvailable"`. When a model they use changed, `db.$version` becomes `"reloadRequired"`, writes throw, and the client asks to reload (`onReloadRequired`). There are no compatibility shims for changed models by design.
-
-## My component doesn't update when data changes
-
-`useLive` tracks only what its function reads. Fields and relations you read from its result while rendering aren't tracked; wrap that component in `live()`. In development, clientdb logs a warning naming the read. See [Reactivity](/docs/client/reactivity#live).
-
-## My read rule fails with AccessCompileError
-
-Every read branch needs a viewer condition. For data every signed-in user may read, write `$.and($.authenticated, …)`; for anonymous access, `$.public`. See [Permissions](/docs/server/permissions#every-signed-in-user-and-anonymous-visitors).
-
-## Can I use it without React?
-
-Yes. Reads and writes are plain synchronous calls, and `computed` and `effect` from `@clientdb/client` work anywhere (from `@clientdb/mobx` with a MobX client). With MobX, every surface is observable. See [Outside React](/docs/client/reactivity#outside-react).
-
-## Limits
-
-- **Writes that bypass triggers don't sync**: a session with `session_replication_role = replica`, or a restore of a table dump. Write through Postgres (a bulk `UPDATE` is captured as one invalidation).
-- **One tenant on Prisma tables.** Tenancy inside the app comes from your rules. Row-level security applies to engine-owned tables only.
-- **`fromPrisma` rejects** ids that aren't `String`, composite foreign keys, `@map` on enum values, `Bytes` and other unsupported types, and `@default` functions it doesn't know, with an error that names the field.
-- **BigInt** values beyond 2^53 lose precision on clients.
-- **Not built yet:** scale-out infrastructure (cells, tenant directory, posting-list delta index); a TC39 Signals adapter.
-- **Collaborative text editing** is out of scope; the design leaves room for it.
+No. [Use signals or MobX](/docs/client/reactivity) with the TypeScript client, or [use Swift](/docs/swift) in a native app. Both clients depend on your server's rules. If you're debugging a screen that isn't updating, [trace the missing edit](/docs/troubleshooting).

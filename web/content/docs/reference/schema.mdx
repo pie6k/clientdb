@@ -1,0 +1,207 @@
+---
+navTitle: "Schema and types"
+title: Schema API
+description: Reference for @clientdb/schema, including model and field builders, relation options, inferred row types, claims, schema snapshots and exports.
+---
+
+Import the builders and types on this page from `@clientdb/schema`. The signatures show the arguments you supply; TypeScript infers literal field names, relation names and option flags. For a complete checklist schema, see [Define a schema in TypeScript](/docs/schema).
+
+## createSchema(models, options?)
+
+`createSchema(models, options?) → Schema` combines the results of `model()` under the names the client and permission rules use. It builds metadata synchronously, without opening a connection or changing the database.
+
+```ts
+import { createSchema, model, t } from "@clientdb/schema";
+
+const user = model({ name: t.string() });
+const project = model({ name: t.string() });
+const todo = model({
+  project: t.belongsTo("project", { inverse: "todos" }),
+  author: t.belongsTo("user", { inverse: "todos" }),
+  title: t.string(),
+  done: t.boolean().default(false),
+});
+
+export const schema = createSchema({ user, project, todo }, { viewer: "user" });
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `models` | Required object of unnamed `Model` values. Keys become model names and relation targets. |
+| `options.viewer` | Model name for `db.$viewer` and `$.viewer`. Defaults to `user` if present and not server-only, otherwise `schema.viewer` is `null`. Permission rules need a viewer model. |
+
+An explicit viewer must exist and cannot be server-only. Schema construction rejects non-model entries, unknown relation targets, conflicting property names and empty or unknown unique keys. Two different targets can each have an inverse named `todos`. Two relations to the same target need distinct inverse names.
+
+### Schema properties
+
+| Property | Value |
+| --- | --- |
+| `models` | Named `ModelDef` objects with `name`, `declared`, `fields`, `options` and `serverOnly`. `fields` contains column definitions, including derived keys. |
+| `edges` | One `Edge` per `belongsTo`: `child`, `fk`, `parent`, `as`, `inverse`, `nullable`, `onDelete`, `eager` and optional `mayBeUnreadable`. |
+| `meta` | `ModelMeta` by model name. Includes ordered `fieldNames` (`id` first), `fieldIndex`, field configs, `forward` and `inverse` relations, cascading parents and children, indexes, unique keys, loading and field flags. |
+| `viewer` | Viewer model name or `null`. |
+| `hash` | Fingerprint of all models, including server-only models. |
+| `manifest` | `SchemaManifest`: model name to model hash for client models only. |
+| `id` | Identifier of that manifest, used in `ClientDB-Schema`. Not a row ID or a migration version. |
+
+## model(fields, options?)
+
+`model(fields, options?) → Model` accepts an object of `Field` and `BelongsTo` declarations. The result keeps `declared` and `options` and exposes the resolved `columns` and `relations`. A relation contributes its key column in place of the relation name.
+
+| `ModelOptions` property | Default | Effect |
+| --- | --- | --- |
+| `load` | `"lazy"` | `"lazy"` loads on demand. `"eager"` loads all readable rows at startup under normal loading settings. Neither grants read access. |
+| `indexes` | `[]` | Additional ordered lists of column names, e.g. `[["projectId", "done"]]`. Foreign keys, indexed fields and unique fields already get indexes. Duplicate lists are removed. |
+| `unique` | `[]` | Lists of columns that together identify a row, e.g. `[["projectId", "userId"]]`. Use `.unique()` for a single field. Column order determines the key name in conflict messages. |
+| `archivable` | `false` | Adds nullable `archivedAt` (epoch milliseconds) and `archivedBy` (string), both initially `null`. Enables `archive()` and `unarchive()`. Reserve these names for the builder. |
+| `serverOnly` | `false` | Keeps rows available to server rules but removes the model and relations to it from the client API. Takes no model rules. Clients cannot write it. |
+| `idFrom` | No derived key | Derives the string `id` from the named columns in order, joined with a vertical bar. Used for composite or renamed primary keys. Keep key parts immutable and avoid the separator in their values. |
+
+Engine-owned tables enforce declared field and compound uniqueness within a tenant. For [Prisma tables](/docs/reference/prisma), maintain the actual database constraints in your migrations.
+
+### IDs and load keys
+
+An implicit `id` is equivalent to `id: t.uuid().id()`. It is a string, optional on insert and immutable after creation. A client can generate it offline. To generate values like `todo_` followed by a UUIDv7, use `id: t.uuid({ prefix: "todo" }).id()`.
+
+`schema.meta.todo.loadKeys` lists fields that can narrow a lazy load: `id`, foreign keys and unrestricted fields marked `.unique()`. A local index, a restricted unique value or a compound key does not by itself add a load key. A query with no usable key can load the whole readable model. See [Loading](/docs/guides/load-modes).
+
+## Field builders
+
+Each builder returns a required `Field<T>` with no default and no explicit index. Modifiers return new fields, leaving the original unchanged. `field.config` exposes the resulting `FieldConfig`.
+
+| Builder | Row value | Notes |
+| --- | --- | --- |
+| `t.string()` | `string` | Text, such as a title or membership role. |
+| `t.uuid({ prefix? }?)` | `string` | A UUID field. `prefix` must start with an ASCII letter and contain only ASCII letters and digits. The generator adds the underscore. This builder alone does not generate a value. |
+| `t.number()` | `number` | JavaScript number. |
+| `t.boolean()` | `boolean` | Required unless modified, even when the intended value is `false`. |
+| `t.timestamp()` | `number` | Milliseconds since the Unix epoch, not a `Date`. |
+| `t.enum(values)` | Union of string literals | Pass a nonempty tuple, e.g. `t.enum(["member", "admin"])`. Preserve literals with `as const` if storing the tuple separately. |
+| `t.json<T>()` | `T` | JSON data. The type argument describes the value to TypeScript; it does not install a runtime validator for `T`. |
+| `t.decimal()` | `string` | Exact decimal text, e.g. `"49.00"`. Avoid conversion to floating point when precision matters. |
+
+### Field modifiers
+
+| Modifier | Result and constraints |
+| --- | --- |
+| `.nullable()` | Allows `null` and makes the field optional on insert. If omitted without a default, the stored value is `null`. |
+| `.default(value)` | Takes a value of `T` or a zero-argument function returning `T`. Used when omitted on create. Function bodies do not travel in schema exports. |
+| `.defaultNow()` | Numeric field, usually a timestamp. Defaults to the current epoch milliseconds on insert. |
+| `.updatedAt()` | Numeric field. Defaults to now on create and refreshes on updates that change another field. |
+| `.defaultUuid()` | String-valued field. Defaults to a fresh UUIDv7, including the configured prefix if any. |
+| `.indexed()` | Adds a single-field index. Does not require distinct values. |
+| `.unique()` | Adds a single-field unique key and index. Also a lazy load key unless restricted. |
+| `.generated()` | Database supplies the value. Excluded from client inserts and updates, `null` until the insert is confirmed. Cannot also have a default. Engine-owned tables support generated numbers only. |
+| `.restricted()` | Requires a field read rule under `read.fields`. Readers denied the field see `undefined`, even if they can read the row. Not valid on `id`. |
+| `.id()` | Returns `IdField`. Only for the property named `id`, on a required string-valued field without a default or generation flag. |
+
+Choose a default when the client should know the value immediately, such as `done: t.boolean().default(false)`. Choose `.generated()` when only the database knows the result. Neither a default nor a TypeScript type prevents a caller from supplying a different writable value. Use [permissions](/docs/reference/permissions) to enforce a server decision.
+
+## t.belongsTo(target, options)
+
+`t.belongsTo(target, options) → BelongsTo` defines a to-one relation on the child and a collection on the parent. It is required by default. For `project: t.belongsTo("project", { inverse: "todos" })`, the stored field is `projectId` and the collection is `project.todos`.
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `target` | Required | Parent model key in `createSchema`. |
+| `options.inverse` | Required | Collection name on the parent. Cannot reuse a field, relation or another inverse on that parent. |
+| `options.foreignKey` | Relation name plus `Id` | Name of the key column on the child. Do not declare it as a separate field. |
+| `options.onDelete` | `"restrict"` if required, `"setNull"` if nullable | What happens to the child when deleting the parent. |
+| `options.eager` | `false` | Bring readable children along when their parent loads. This does not eagerly load the parent of each child. The engine can limit a large batch. |
+
+### nullable() and mayBeUnreadable()
+
+`relation.nullable()` returns a relation with a nullable key. `relation.mayBeUnreadable()` allows the client to see `null` for the related object when rules hide the target, without changing the key. It also signals that this permission difference is intentional. Neither modifier changes the rules themselves.
+
+### onDelete
+
+- `"restrict"` blocks deletion while children still reference the parent.
+- `"setNull"` clears the child key. It requires `.nullable()`; `.mayBeUnreadable()` alone isn't enough.
+- `"cascade"` deletes children with the parent. While a cascading parent is archived, its children count as archived too.
+
+## Row, ClientRow, Insert and Update
+
+Use `typeof schema` as the schema type and a model key as the second argument. These types describe data, not live client objects with relation accessors and methods.
+
+```ts
+import type { ClientRow, Insert, Row, Update } from "@clientdb/schema";
+import type { schema } from "@/sync/schema";
+
+export type SavedTodo = Row<typeof schema, "todo">;
+export type VisibleUser = ClientRow<typeof schema, "user">;
+export type NewTodo = Insert<typeof schema, "todo">;
+export type TodoChanges = Update<typeof schema, "todo">;
+```
+
+| Type | Result |
+| --- | --- |
+| `Row<S, N>` | All columns, including `id` and foreign keys. Nullable and generated values include `null`. |
+| `ClientRow<S, N>` | Same columns, with `undefined` also possible for restricted values. |
+| `Insert<S, N>` | Required and optional create properties. Nullable fields and fields with defaults, including `id`, are optional. Generated fields are absent. |
+| `Update<S, N>` | Partial row without `id` or generated fields. Runtime checks also protect `idFrom` parts and enforce write permissions. |
+| `ModelNames<S>`, `ClientModelNames<S>` | Union of all model names, or only non-server-only names. |
+| `ViewerModel<S>` | Inferred viewer name, `never` when no viewer is inferred. |
+| `FieldsOf<S, N>` | Column definitions rather than values. `Columns<D>` replaces relations in a declaration with their keys. |
+| `FieldValue<F>`, `FieldIsRestricted<F>`, `FieldIsUnique<F>` | Value type and literal flag types for a field. |
+| `ForwardRelations<S, N>` | Relation name to `target`, `fk` and client-side `nullable` flag. |
+| `InverseRelations<S, N>` | Collection name to `source` and `fk`. |
+| `UniqueKeysOf<S, N>` | Union of unique key names. `UniqueKeyName<["projectId", "userId"]>` is `"projectId,userId"`. |
+| `InferSchema<S>` | The same schema type, useful for naming a built schema. `AnySchema`, `AnyModel`, `AnyField` and `AnyEdge` are broad types for generic utilities. |
+
+## Claims
+
+`declareClaim(name) → Claim` declares a named value that a trusted session supplies. Use a stable name starting with an ASCII letter and containing only letters, digits or underscores. Invalid names throw.
+
+```ts
+import { declareClaim } from "@clientdb/schema";
+
+export const supportClaim = declareClaim("support");
+export const currentProjectClaim = declareClaim("currentProject").string();
+```
+
+| Declaration | `ClaimValue` | Unset |
+| --- | --- | --- |
+| `declareClaim(name)` or `.boolean()` | `boolean` | `false` |
+| `.string()` | String or `null` | `null` |
+| `.uuid()` | UUID string or `null` | `null` |
+
+Call a declaration with a value to get a `ClaimSetting` for a session, e.g. `supportClaim(true)`. Pass the declaration itself to `$.claim(supportClaim)` in rules or `db.$session.claim(supportClaim)` on a device. A claim grants only what the rules allow. Verify values on the server; a selected project ID alone doesn't prove membership. See [Authentication](/docs/server/auth).
+
+`isClaim(value)` and `isClaimSetting(value)` are type guards. `isUuid(value: string) → boolean` checks the hyphenated hexadecimal UUID shape, not the version. A prefixed ID isn't a bare UUID.
+
+## IDs and defaults
+
+| Function | Returns |
+| --- | --- |
+| `generateId()` | Time-ordered UUIDv7 string using the clock and `crypto.getRandomValues`. |
+| `newUuid(config, environment?)` | `environment.newId()` with `config.prefix` and an underscore prepended when configured. Defaults to `generateId()`. |
+| `resolveDefault(config, environment?)` | `unknown`: resolves `now`, `uuid`, a function or a literal default. Without one it returns `undefined`. Use `newUuid` for an implicit ID. The optional environment supplies `now()` and `newId()`; defaults are `Date.now()` and `generateId()`. |
+
+## Schema snapshots and changes
+
+`schemaSnapshot(schema) → SchemaSnapshot` captures model hashes, stored shapes, field hashes and field configs without executable defaults. `diffSnapshots(from, to) → SchemaChange[]` compares the stored shapes in that direction. It reports changes; it does not migrate data.
+
+```ts
+import { diffSnapshots, schemaSnapshot, type SchemaSnapshot } from "@clientdb/schema";
+import { schema } from "@/sync/schema";
+
+export function changesSince(previous: SchemaSnapshot) {
+  return diffSnapshots(previous, schemaSnapshot(schema));
+}
+```
+
+Each change has `kind` and `model`. `addField`, `removeField` and `changeField` also have `field`. `addModel` and `removeModel` report a whole model once. `relationsChanged` means the shape changed without a field-level difference; this can include a field reorder. Changing just `load`, `eager` or `onDelete` can change the client fingerprint without a stored-shape change.
+
+`snapshotShapeHash(snapshot, model)` returns the stored shape hash, falls back to the model hash for older snapshots, and returns `undefined` for a missing model. See [Migrations](/docs/server/migrations).
+
+### Fingerprints
+
+`schemaIdOf(manifest) → string` returns the first 32 hexadecimal characters of SHA-256 over the canonical manifest. `stableStringify(value) → string` sorts object keys, skips undefined object properties and preserves array order. `hashString(input: string) → string` is an eight-character FNV-1a fingerprint, not a cryptographic hash.
+
+## Schema export and storage
+
+`exportSchema(schema) → SchemaIR` returns a language-neutral object with `format: "clientdb.schema"`, `version: 2`, `hash`, ordered `models` and `relations`. It includes server-only model descriptions, not row data. `ModelIR`, `FieldIR`, `RelationIR` and `DefaultIR` describe its parts. A function default is marked `computed`; other clients must supply its value.
+
+`schemaFromIR(ir) → AnySchema` rebuilds a runtime schema and throws if the recomputed hash differs. Use the original schema for the server. The export does not carry executable defaults, a custom viewer selection, model-level `unique` lists or an external table mapping. See [Swift](/docs/swift) for a consumer of the exported schema.
+
+`storageOf(schema) → ExternalStorage | undefined` reads the external table mapping, if attached. `withStorage(schema, storage)` attaches it to the same object under the non-enumerable `STORAGE` symbol and returns that object. An `ExternalModelStorage` describes a table, its column names, SQL types and conversions, primary key, update timestamps and required omitted columns. [fromPrisma](/docs/reference/prisma) attaches it automatically.

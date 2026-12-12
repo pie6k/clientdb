@@ -1,0 +1,184 @@
+---
+navTitle: "Prisma mapping"
+title: Prisma API
+description: Reference for the clientdb-prisma generator, fromPrisma options, PostgreSQL mappings, transaction settings, and the setup and migration commands.
+---
+
+Use the `clientdb-prisma` generator to describe your models and `fromPrisma` to build the shared schema. Add `prismaTransaction` only when a client edit needs to commit with your own Prisma code. Import the functions and types below from `@clientdb/prisma`. For a complete example, see [Sync an existing Prisma app](/docs/schema/prisma).
+
+## Supported Prisma versions
+
+Use a PostgreSQL datasource. The generator requires Prisma 5 or newer; the package declares `prisma >=5.0.0` as an optional peer. The integration fixtures cover these versions:
+
+| Prisma | Tested version | Generator input |
+| --- | --- | --- |
+| 5 | `5.22.0` | clientdb also reads schema source for `@db.*` types and normalizes function defaults. |
+| 6 | `6.19.3` | Prisma supplies native types in the generated metadata. |
+| 7 | `7.10.1` | Same metadata path as 6. The transaction integration also handles driver adapter errors. |
+
+Keep your existing Prisma Client generator and database configuration. The clientdb generator is separate. It rejects non-PostgreSQL datasources and Prisma versions it identifies as older than 5.
+
+## clientdb-prisma generator
+
+Install `@clientdb/prisma` in the workspace running `prisma generate`. In `prisma/schema.prisma`:
+
+```prisma
+generator clientdb {
+  provider = "clientdb-prisma"
+  output   = "../src/generated/clientdb"
+}
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `provider` | Required | `"clientdb-prisma"`, the executable Prisma starts. |
+| `output` | `"./generated/clientdb"` | Directory relative to the Prisma schema. The example writes to `src/generated/clientdb` from `prisma/schema.prisma`. |
+
+`npx prisma generate` runs the configured generators. `npx prisma generate --generator clientdb` runs just this block if it is named `clientdb`. The generator writes `index.ts` with `prismaModels` as a const literal and the type `PrismaModels`. Regenerate after changing the Prisma schema. Don't edit the output.
+
+`npx clientdb-prisma --help` prints usage (`-h` and `help` also work). With no arguments the binary waits for Prisma's generator protocol. It has no setup or migration subcommands.
+
+## fromPrisma(datamodel, options?)
+
+`fromPrisma<D, O>(datamodel, options?) → PrismaSchema<D, O>` synchronously builds the shared schema. `datamodel` is the generated `prismaModels` value, **not** a `PrismaClient` instance. `options` defaults to `{}`. Keep literal inference when extracting options into a variable: use `as const` rather than widening the model names to `string[]`.
+
+```ts
+import { fromPrisma } from "@clientdb/prisma";
+import { prismaModels } from "@/generated/clientdb";
+
+export const schema = fromPrisma(prismaModels, {
+  sync: ["User", "Project", "Todo"],
+  serverOnly: ["Member"],
+  omit: { User: ["passwordHash"] },
+  models: {
+    User: { restricted: ["email"] },
+    Todo: {
+      relations: {
+        project: { eager: true },
+        author: { mayBeUnreadable: true },
+      },
+    },
+  },
+});
+```
+
+In this example, rules can check `project.members`, but devices get no `member` model. A project's readable todos load along with it. Add a field read rule for `user.email`.
+
+The return value has the [schema API](/docs/reference/schema), with a PostgreSQL table mapping attached. It requires no connection to build. Options use Prisma model names, such as `Todo`. Schema and client keys lowercase the first character, so `Todo` becomes `todo`. Field names stay as declared in Prisma; `@map` and `@@map` affect storage.
+
+### FromPrismaOptions
+
+| Option | Type and default | Behavior |
+| --- | --- | --- |
+| `sync` | Optional nonempty list of `PrismaModelName<D>` | Include only these models, plus any `serverOnly` models. Cannot combine with `exclude` or `syncAuthModels`. There is no `include` option. |
+| `exclude` | Model names, `[]` | Without `sync`, remove these models entirely, including from rules. A foreign key to an excluded target remains a plain field unless also omitted. |
+| `serverOnly` | Model names, `[]` | Keep models for use by rules without syncing them. No rules or client API of their own. Must not overlap `sync` or `exclude`. |
+| `syncAuthModels` | Auth model names, `[]` | Without `sync`, opt specific default-excluded auth models back in. With `sync`, name them in `sync` instead. |
+| `omit` | Model to list of fields, `{}` | Remove scalar or enum columns from the schema, or skip an implicit many-to-many relation by naming a list side. |
+| `notSecret` | Model to list of scalar or enum fields, `{}` | Acknowledge a name that looks sensitive but whose value is safe for readers. Does not hide it. |
+| `viewer` | Prisma model name, normally `User` | Model for the signed-in person. Must be included and not server-only. Without a viewer, permission construction fails. |
+| `models` | Model to `PrismaModelOptions`, `{}` | Configure included models individually. Omitted entries use lazy loading and no additional options. |
+
+Without `sync`, all application models are included except `Session`, `Account`, `Verification`, `VerificationToken` and anything in `exclude`. `serverOnly` alone doesn't reintroduce a default-excluded auth model in this mode. Model names starting with `Clientdb` and mapped table names starting with `clientdb_` are reserved and cannot be selected.
+
+### omit, restricted and notSecret
+
+For each synced scalar or enum field except `id`, the name check looks for `token`, `secret`, `hash`, `password`, `salt` or `key` anywhere, ignoring case. An undecided match causes a type error with the generated literal and an error when the schema is built. This is a name check, not a review of column contents.
+
+| Intended audience | Setting |
+| --- | --- |
+| No client should see `User.passwordHash` | `omit: { User: ["passwordHash"] }`, or put `/// @clientdb.omit` above the field in the Prisma schema and regenerate. |
+| Only selected readers should see `User.email` | `models: { User: { restricted: ["email"] } }` plus `read.fields.email` in the [permissions](/docs/reference/permissions). |
+| Every reader of the row may see a false positive | List the field in `notSecret` after checking what it stores. |
+
+Omitted fields aren't available in clientdb rules. A database default can still fill an omitted column. If an omitted column is required and has no default, clientdb rejects creates for the model; use Prisma to supply the value. A Prisma Client-only default isn't a PostgreSQL default. Updates to other columns can still sync.
+
+### PrismaModelOptions
+
+| `models.<Model>` option | Default | Effect |
+| --- | --- | --- |
+| `load` | `"lazy"` | `"eager"` loads readable rows at startup. Do not set either mode on `serverOnly` models. |
+| `id` | No prefix | `{ prefix: "todo" }` generates `todo_` plus a UUIDv7 on devices. Requires one `String` primary key named `id` without `@db.Uuid`. Prefixes use ASCII letters and digits, starting with a letter. Check column length. |
+| `restricted` | `[]` | Scalar or enum fields with their own read rules. Not for IDs, primary key parts, omitted fields, active relation keys or archive markers. |
+| `relations` | `{}` | Map of foreign-key-holding relation names to `PrismaRelationOptions`. |
+| `archivable` | `false` | Enables archive and unarchive. Requires `archivedAt DateTime?` and `archivedBy String?` in Prisma, neither omitted nor restricted. Migrate these columns first. |
+| `unique` | `[]` | Additional lists of scalar column names for existing unique keys, such as a partial unique index from a custom migration. Does not create an index. |
+
+`@unique` and `@@unique` are read automatically. Keys containing omitted columns are left out of the runtime unique keys. For [conflict messages](/docs/server/engine), join the Prisma field names in declaration order with commas: `@@unique([projectId, userId])` gives `"projectId,userId"`, regardless of the SQL index name.
+
+### PrismaRelationOptions
+
+Configure `models.Todo.relations.project`, not `Project.todos` or `Todo.projectId`. The relation must hold the foreign key and point to an included model. Both flags accept `true`; omit a flag to leave it off.
+
+| Flag | Effect |
+| --- | --- |
+| `eager` | Load readable todos when their project arrives. Doesn't load all projects at startup. |
+| `mayBeUnreadable` | Let the client relation resolve to `null` if permissions hide the target. Does not make the key nullable or grant access. |
+
+Prisma's back-relation names the inverse. A missing back-relation, a composite foreign key or two relations sharing one key column are unsupported. For a many-to-many relation, model the join explicitly, as `Member` does for `User` and `Project`. To skip an implicit join, list either side's list field in `omit`.
+
+Delete behavior comes from Prisma, not the options object. `Cascade` becomes `"cascade"`, `SetNull` becomes `"setNull"` and other explicit actions, including `NoAction` and `SetDefault`, become `"restrict"` for clientdb writes. With no action, an optional key defaults to `"setNull"` and a required one to `"restrict"`. A required key can't be cleared. Direct database writes still obey the actual PostgreSQL constraints.
+
+## Primary keys and column types
+
+Every included model needs a primary key. A single primary key named `id` must be `String`, including `String @db.Uuid`; `Int @id @default(autoincrement())` cannot sync. Devices need to know a new row's identity before the database confirms the insert.
+
+A differently named primary key or an `@@id` produces a virtual string `id` from the key fields in order, joined with a vertical bar for compound keys. No extra column is written. Keep the parts stable, present and readable; don't use the separator in their values. A compound primary key on a join model is different from a composite foreign key pointing to it.
+
+| Prisma field | clientdb value | Notes |
+| --- | --- | --- |
+| `String`, `String @db.Uuid` | `string` | A native UUID column requires a valid UUID. Prefixed IDs need text storage. |
+| `Boolean` | `boolean` | `@default(false)` makes the field optional on insert. |
+| `Int`, `Float` | `number` | PostgreSQL still enforces the column's range and type. |
+| `BigInt` | `number` | Not JavaScript `bigint`. Values outside the safe integer range can lose precision. |
+| `Decimal` | `string` | Decimal text rather than a `Prisma.Decimal` object. |
+| `DateTime` | `number` | Epoch milliseconds. Timestamps without a zone use UTC; dates use UTC midnight. Time-only values use 1970-01-01. |
+| `Json` | `JsonValue` | String, number, boolean, `null`, array or object of JSON values. |
+| Enum | String literal union | Uses Prisma value names. A scalar enum with differently mapped `@map` values is unsupported. |
+| Scalar or enum list | Array | Represented as a JSON field in clientdb and mapped to a PostgreSQL array. |
+
+Nullable columns add `null`. Unsupported scalars such as `Bytes` must be omitted or the model excluded. Unsupported native types produce an error naming the `@db` attribute.
+
+### Defaults and generated values
+
+- Literal defaults make fields optional on insert. `now()` uses epoch milliseconds. `@updatedAt` sets an initial value and refreshes on changes.
+- Client-generated IDs and `uuid()`, `cuid()`, `ulid()` and `nanoid()` defaults use UUIDv7 on devices. Existing rows aren't rewritten. Check length limits and any code relying on a particular ID format.
+- On non-ID columns, `autoincrement()`, `sequence()` and `dbgenerated(...)` mark values as database-generated. Client inserts and updates leave them out. They appear as `null` until confirmed.
+- Other unsupported default functions cause schema construction to fail. Omit the column if PostgreSQL can supply it, or leave the model out.
+
+## prismaTransaction(prisma, options?)
+
+`prismaTransaction<T>(prisma, options?) → TransactionRunner<T>` adapts an interactive Prisma transaction for `createEngine({ transaction })`. Pass a server-side Prisma Client implementing `PrismaTransactionCapable<T>`. The returned runner passes its transaction client to `beforeCommit` as `$.transaction`. The engine uses the same transaction for its SQL. See [Prisma writes](/docs/schema/prisma-writes).
+
+| `PrismaTransactionOptions` | Forwarded as | Default if omitted |
+| --- | --- | --- |
+| `timeoutMs` | `timeout` | Prisma's transaction duration, normally 5,000 ms, including `beforeCommit`. |
+| `maxWaitMs` | `maxWait` | Prisma's wait for a connection, normally 2,000 ms. |
+| `isolationLevel` | `isolationLevel` | Prisma/database setting. Accepted overrides: `"ReadCommitted"`, `"RepeatableRead"`, `"Serializable"`. |
+
+The adapter forwards only supplied settings. It translates database errors to SQLSTATE where available so the engine can retry conflicts and identify constraint violations. The engine still needs its PostgreSQL connection for reads and sync. Both connections must address the same database.
+
+## Metadata utilities
+
+Most apps only need the generator. These functions are for tooling that already has Prisma's model metadata, also called its DMMF datamodel.
+
+| Signature | Result |
+| --- | --- |
+| `datamodelSubset(source, options?) → PrismaDatamodel` | Normalizes a `DmmfDatamodelLike` into `models` and `enums`, including fields, keys, defaults, native types and relations. A dynamic result doesn't preserve the generated literal's exact type inference. |
+| `emitDatamodel(dmmf, options?) → string` | Returns TypeScript module source declaring `prismaModels` and `PrismaModels`. Does not write a file. |
+| `prismaMapping(datamodel, schema) → ExternalStorage` | Returns table and column names, SQL types, conversions, key fields, update timestamps and required omitted columns. Throws on a missing mapped model or column. `fromPrisma` already attaches this mapping. |
+
+For the first two functions, `options.schema` is the Prisma source **text**, not its path. Prisma 5 requires it; include every model when joining multiple files. The generator supplies it automatically. The model metadata types are `PrismaModel`, `PrismaField` and `PrismaEnum`.
+
+## Setup and migration CLI
+
+The `clientdb` executable comes from `@clientdb/server`. It imports the module that exports your engine, not the generated models. Use `--export <name>` when the module exports more than one engine. It reads `.env.local` then `.env` from the working directory; existing environment values win.
+
+| Command | Effect |
+| --- | --- |
+| `npx clientdb setup src/sync/engine.ts` | Installs or updates clientdb storage and capture triggers and records the schema and access plan. Doesn't create the Prisma application tables. |
+| `npx clientdb setup src/sync/engine.ts --print-sql` | Prints storage and trigger SQL without applying it. Printed DDL alone does not record the engine's access plan. |
+| `npx clientdb migrate src/sync/engine.ts --dry-run` | Reports planned clientdb changes and refusals without applying them. |
+| `npx clientdb migrate src/sync/engine.ts` | Runs clientdb migrations and pruning. Uses a direct connection for migrations (`DIRECT_URL` when set). Older engines can stop serving after the plan changes. |
+
+Use `--print-sql` for a setup preview. `--dry-run` is for `migrate` only; it does **not** prevent `setup` from making changes. The default `setup: "auto"` checks and brings the database up to date on first use. `"verify"` refuses to serve an unprepared database. Keep using Prisma Migrate for Prisma tables and coordinate changes with [clientdb migrations](/docs/server/migrations).

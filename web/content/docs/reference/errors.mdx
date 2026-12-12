@@ -1,117 +1,143 @@
 ---
-title: "Errors and warnings"
-description: "Every error code and development warning clientdb produces, what it means and how to fix it."
+navTitle: "Errors and rejections"
+title: "Handle client errors"
+description: "Distinguish a local exception, a rejected transaction and a failed sync. Choose when to retry, sign in again or reload."
 ---
 
-## Rejection codes
+A checked todo can be waiting to sync, rejected by the server, or never submitted. Those cases need different messages. A connection failure leaves the edit pending. A rejection removes the optimistic change. A local exception means the write didn't get that far.
 
-A transaction the server refuses is dropped from the device's pending changes (they disappear from the screen), `handle.confirmed` rejects with a `TransactionError`, `db.$onTransactionError` listeners and the `onTransactionError` option are called, and the transaction leaves the undo history. On the server, `hooks.onWriteRejected` receives the session, code, model, operation and failed branches.
+| What failed | Where to handle it | What to do |
+| --- | --- | --- |
+| A local call such as `todo.update()` | `try` / `catch` around the call | Fix the input or disable a disallowed action. |
+| A queued transaction | `handle.confirmed`, `onTransactionError` or `$onTransactionError()` | Explain why the edit was rolled back. |
+| Startup or sync | `onError`, `$status`, `catch` on `$ready()` or `$sync()` | Keep cached data usable if possible; correct session or version problems. |
+| A lazy load, search or row recheck | `catch` on `preload()`, `loadMore()`, `refresh()` or `forceSync()` | Show incomplete results and offer an appropriate retry. |
+| Storage | `onError`, including `LocalStorageError` | Warn that local work may not survive a reload. |
 
-| Code | Meaning | Fix |
-|---|---|---|
-| `Forbidden` | a write rule refused it; the message names the branches that failed, e.g. `Forbidden: todo.delete (author: no, admin: no)`, or for an update the fields no group allows (`todo.update isPrivate (not in any update group)`) | check the model's `create`, `update`, `delete` or `archive` rule; `when` must hold before and after an update |
-| `Forbidden` (enforce) | `todo.authorId must equal the viewer's id (got "…")` | send the enforced value from the device: `authorId: db.$viewerId` |
-| `Forbidden` (restricted field) | `project.update inviteCode (the viewer can't read it)`, even when the value sent is the stored one | only viewers who can read a restricted field may change it, or name it in an update |
-| `ReadOnly` | the session is read-only: the route says `readOnly: true`, the session callback returned `readOnly: true`, or the session is anonymous | expected; the client's write methods throw `ReadOnlyError` before sending |
-| `Validation` | an unknown field or model, a missing required field, a value that doesn't fit the field (`todo.done must be a boolean (got "yes")`: the wrong type, a value outside an enum, or null in a field that isn't nullable), a `validate()` message, a generated field, a changed primary key, or a value a database constraint refused | fix the input; the message names the field, or for database constraints the operation and model |
-| `Conflict` | a create with an existing id, a value another row already holds in a unique field, or a delete of a row that `restrict` relations still point at | use a new id or value, or delete or re-point the referencing rows |
-| `NotFound` | an update or delete of a row that doesn't exist, or that the viewer can't read (refused alike) | the row was deleted meanwhile, or the viewer lost access to it |
-| `AccessLost` | the device lost read access to a row it had unsent changes on (issued on the device; the whole transaction is refused, including its changes to rows it still reads) | expected after a demotion or removal; redo the changes that still apply |
-| `SchemaOutdated` | the transaction writes a model the device's schema doesn't share with the server's | reload the app |
-| `Stale` | a resend the server may have applied already, after `retention.transactions` deleted its id: the device kept trying to send it, unconfirmed, for longer than that | expected after very long offline periods; raise `retention.transactions` to make it rarer |
+## Handle one write at the form
 
-## Client errors
+Put the write and the await in the same `try` block. A local refusal can throw before you have a handle.
 
-| Error | When | Fix |
-|---|---|---|
-| `ReadOnlyError` | a write on a read-only client: `This client is read-only (createDatabaseClient({ readOnly: true }))`, `(anonymous session)` or `(the server's session is read-only)` | check `db.$session.readOnly` before showing write controls |
-| `SyncRequestError` | the server answered a sync request with an error status; `status` holds it, and `unauthorized` is true for 401 and 403. `db.$ready()` rejects with it when the server refuses the session | sign in again; for other statuses the client retries |
-| `NotAllowedError` | the server's session may not do what the client asked (403 `NotAllowed`); `permission` says what: `"load"`, a `load` beyond the session's (the client stops syncing and `$ready()` rejects), or `"forceSync"`, a `forceSync()` from a session without `forceSync: true`. It extends `SyncRequestError` | return a larger `load` (or `forceSync: true`) from `session()` for sessions that may, or create the client with a smaller `load`; see [Load modes](/docs/guides/load-modes) and [Force sync](/docs/guides/force-sync) |
-| `SyncRequestError` from `query()` | `query failed: 403 Forbidden: todo.title isn't queryable: list it in todo's query.fields`, or 400 `Validation` for a `limit` over `maxLimit` or a malformed query | list the field and operator in the model's [`query` rules](/docs/server/permissions#server-queries) |
-| `SchemaOutdatedError` | the server changed or removed a model this client uses; `db.$status` becomes `"outdated"`, `db.$version` `"reloadRequired"`, and local writes throw it | reload (`onReloadRequired`); a server that only added models doesn't raise it |
-| `ProtocolMismatch` | the server speaks another protocol version | reload |
-| `TransactionError` | `handle.confirmed` of a refused transaction; `rejection` holds the code and message | see [Rejection codes](#rejection-codes) |
-| `createDatabaseClient: url "…" is relative and there is no page location to resolve it against` | a relative `url` outside a browser (tests, Node, React Native) | pass an absolute URL |
-| `useLive is not used with MobX reactivity` | `useLive` inside a client using `mobxReactivity` | use `observer()` (or `live()`) and read directly |
+```ts
+import { ReadOnlyError, SchemaOutdatedError, TransactionError } from "@clientdb/client";
+import { db } from "@/sync/db";
 
-## Server errors
-
-| Error | When | Fix |
-|---|---|---|
-| `AccessCompileError` | a read rule can't be routed, at engine creation | see [What the compiler rejects](/docs/server/access-plan#what-the-compiler-rejects) |
-| `AccessCompileError` (no viewer condition) | a read branch like `todo.isPrivate.is(false)` alone would show rows to every signed-in user | write `$.and($.authenticated, …)`, or `$.public` to include anonymous visitors |
-| `401` | your `session` callback returned `null`, and the route doesn't set `anonymous: true` | check the session cookie or bearer token; the server reads `?token=` only on WebSocket upgrades, so HTTP requests send `Authorization: Bearer` |
-| `415` | a `POST` whose body isn't `Content-Type: application/json`; clientdb's clients always send it | send JSON with that header. Other media types are refused so other sites can't post forms with the viewer's cookies |
-| `403` on the WebSocket | a page on another origin opened it with the viewer's cookies: without `cors`, other origins need a sync token, and with `cors`, an origin it allows | serve the page from the sync server's origin, add the page's origin to `cors`, or use [sync tokens](/docs/transports/websocket) |
-| `…: the secret must be at least 32 characters` | `tokens.secret` or `verifyJwt({ secret })` is short enough to guess from a token | generate one with `openssl rand -base64 32` |
-| `403` / `400` on `POST /query` (`RequestError`) | a query outside the model's `query` rules, or malformed | see the client's `SyncRequestError` above |
-| `400` on `POST /force-sync` (`RequestError`) | no ids, more than the server's `limits.forceSyncIds` (the client splits larger calls), or a model that doesn't sync | force sync synced models only |
-| `403` with code `NotAllowed` (`NotAllowedError`) | the session's `load` is smaller than the client's, a `"lazy"` session read a model whole, or a session without `forceSync: true` forced a sync | see the client's `NotAllowedError` above |
-| `clientdb: session() returned load: …` | the session callback returned a `load` other than `"lazy"`, `"schema"` or `"all"` | return one of those |
-| `503` with code `NotMigrated` | `clientdb: refusing to serve clients: …. Run npx clientdb setup <module> (or await engine.setup()) and retry.` With `setup: "verify"`, schema `clientdb` or the capture triggers don't match this engine (the message names what is missing) | run `npx clientdb setup`, or apply the SQL `clientdb setup --print-sql` prints as a migration |
-| `412` with code `SchemaUnknown` | a request named a schema id the server has no manifest for (a client newer than the server it reached, during a deploy) | nothing: clients send their manifest to `POST …/schema` and retry. A custom client does the same (see [Protocol](/docs/reference/protocol#schema-ids)) |
-| `409` with code `ProtocolMismatch` (close code 4409) | a request without the `ClientDB-Protocol: 4` header, or a socket `hello` of another protocol version: the client is older or newer than the server. Clients stop and report it as outdated | reload the app (deploy client and server together) |
-| `400` with code `BadRequest` | a request without `ClientDB-Schema` or `ClientDB-Client-Id`, a malformed body, a body over the server's `bodyLimit` (413) or not JSON (415), or more loads or force-sync ids than the server's `limits` | clientdb's clients never send these; a custom client follows [the protocol](/docs/reference/protocol#headers-errors-and-close-codes) |
-| `404` with code `NotFound` | a request to an endpoint the server doesn't have (or with the wrong method) | check the base URL |
-| `503` with code `Unavailable` (`Unavailable`) | the database failed in a way a retry can fix (lost connection, shutdown, timeout, contention), or another process's `migrate()` switched the database to other rules or another schema than this process was built with. Nothing was refused: clients keep their writes and retry, and live sockets close with code 1011 and reconnect | transient errors need nothing; a process still running the previous release keeps answering this until it is replaced |
-| `clientdb: refusing tenant "…": external tables hold the rows of the default tenant only` | a session or server write names a tenant while the engine serves Prisma-managed tables | keep `tenant` out of sessions, or serve tenants with engine-owned tables |
-| `fromPrisma: User.apiToken looks secret …` | a synced column's name matches token, secret, hash, password, salt or key, and is in none of `omit`, `models.<Model>.restricted` or `notSecret` (also a type error) | `omit` keeps it on the server, `restricted` sends it only where a field rule allows, `notSecret` sends it to every reader |
-| `models.Project.archivable: Project can't be archivable without the columns archivedAt DateTime? and archivedBy String?` | an archivable Prisma model lacks the columns (also a type error) | add them to `schema.prisma` |
-| `definePermissions: no read rule for …` | outside production, a synced model has no `read` rule | add `defineModelRules(schema, "model", { read: … })` (`$.canRead(row.parent)` to read like its parent), or mark the model `serverOnly` if it never syncs |
-| `…: the schema has no viewer model` | rules use `$.viewer`, but no model is named `user` and `createSchema` / `fromPrisma` has no `viewer` option | name the model whose rows are users with `viewer` |
-| `Schema changed without a migration: …` | engine-owned tables, and the schema changed with no versioned migration | add a `migration(…)` (see [Migrations](/docs/server/migrations#engine-owned-tables)) |
-| `engine.migrate() needs a direct database connection` | the database URL goes through a transaction pooler and `DIRECT_URL` isn't set | set `DIRECT_URL` (or the `directUrl` option) to the direct URL |
-| `createEngine: pass \`database\` (a Postgres URL or a pg.Pool), or set DATABASE_URL` | no `database` option and `DATABASE_URL` is empty | pass `database` or set the variable |
-| `createEngine: retention.log must be at least "1h"` | a shorter log retention | processes following the log need at least an hour |
-| `createEngine: retention.transactions must be at least retention.log` | transaction ids kept for less time than the log | keep them at least as long, so a device the log can still catch up resends safely |
-| `fromPrisma` errors | unsupported Prisma shapes, named in the message: ids that aren't `String`, composite foreign keys, `@map` on enum values, `Bytes` and other unsupported types, unknown `@default` functions | omit the field or exclude the model |
-
-## Development warnings
-
-**Unhandled rejections** (every rejection nobody handles; in production only `Forbidden`, `Validation`, `Stale` and `AccessLost`, which the device issues itself):
-
-```text
-clientdb: the server rejected a transaction (Forbidden: todo.delete (author: no, admin: no)); its optimistic changes were undone.
+export async function renameProject(projectId: string, name: string) {
+  const project = db.project.get(projectId);
+  if (!project) return "The project isn't available on this device.";
+  try {
+    const handle = project.update({ name });
+    await handle.confirmed;
+    return "Saved";
+  } catch (error) {
+    if (error instanceof ReadOnlyError) return "This session is read-only.";
+    if (error instanceof SchemaOutdatedError) return "Reload before editing.";
+    if (error instanceof TransactionError) return error.rejection.message;
+    throw error;
+  }
+}
 ```
 
-Handle them with `useTransactionErrors`, `db.$onTransactionError` or the `onTransactionError` option, or await `confirmed`. See [Transactions](/docs/client/transactions#rejections).
+`confirmed` can stay pending offline. If the user can move on, don't keep the form open solely for confirmation. Keep any input you might want to restore separately from the entity; rejection restores the underlying row, not a draft of the refused input.
 
-**Untracked reads during render** (`@clientdb/react`, once per `model.property`):
+## Listen for background rejections
 
-```text
-clientdb: todo.title read during render outside useLive()/live(); this component won't update when it changes. Read it inside useLive(() => …), or wrap the component in live() (observer() with MobX).
+Use a listener for writes without a waiting form, including transactions recovered from IndexedDB.
+
+```ts
+import { db } from "@/sync/db";
+
+export function watchRejectedChanges(notify: (message: string) => void) {
+  return db.$onTransactionError((rejection) => {
+    if (rejection.code === "Stale") {
+      notify("Check the latest checklist before repeating this edit.");
+      return;
+    }
+    notify(rejection.message);
+  });
+}
 ```
 
-See [Reactivity](/docs/client/reactivity#the-untracked-read-warning).
+Call the returned function to unsubscribe. `onTransactionError` at construction, `$onTransactionError()` listeners and React's [useTransactionErrors](/docs/client/reactivity) receive the same rejection, even if a form awaits the handle. Choose one place to show a notification or deduplicate by `clientTransactionId`. Don't rely on console warnings for user feedback.
 
-**Mismatched `computed` / `effect`** (once): an `effect` or `computed` from `@clientdb/client` read data of a client that uses MobX reactivity.
+### TransactionRejection codes
 
-```text
-clientdb: an effect() or computed() from @clientdb/client read data of a client that uses mobx reactivity, so it won't re-run when that data changes. Use db.$computed() and db.$effect(), which follow the client's reactivity.
+`TransactionError.rejection` and `handle.rejection` after a refusal carry `{ clientTransactionId: string, code, message: string }`. Branch on `code` rather than the wording, which the server can customize.
+
+| Code | Meaning and recovery |
+| --- | --- |
+| `Forbidden` | The requested change didn't pass write rules. Show the reason; don't resubmit unchanged. |
+| `ReadOnly` | The server refused writes for this session. Disable editing and check sign-in. |
+| `Validation` | The data or operation is invalid. Correct it before resubmitting. |
+| `Conflict` | A constraint prevents the change, for example a duplicate unique value or a broken reference. Recheck the conflicting data. |
+| `NotFound` | A needed row isn't available to this viewer. Recheck the selection; don't assume it was deleted. |
+| `AccessLost` | The device dropped pending work after access changed or local data was cleared. Don't replay it for another viewer. |
+| `Stale` | The server no longer has enough history to know if it already applied this transaction. It won't apply it again. Check current state before issuing a new write. |
+| `SchemaOutdated` | A written model differs from the server's version. Reload the updated app before editing. |
+
+## Recover from startup and sync failures
+
+`$ready()` waits through temporary failures if there's no usable local copy. With cached data it can resolve before a later connection problem. Handle both the startup promise and errors reported after startup.
+
+```ts
+import {
+  createDatabaseClient,
+  LocalStorageError,
+  NotAllowedError,
+  SchemaOutdatedError,
+  SyncRequestError,
+} from "@clientdb/client";
+import { schema } from "@/sync/schema";
+
+export function describeFailure(error: unknown) {
+  if (error instanceof NotAllowedError) {
+    return error.permission === "load"
+      ? "This session can't download that much data."
+      : "This session can't recheck individual rows.";
+  }
+  if (error instanceof SyncRequestError && error.unauthorized) {
+    return "Check your sign-in and project access.";
+  }
+  if (error instanceof SchemaOutdatedError) return "Reload the updated app.";
+  if (error instanceof LocalStorageError) return "Offline storage needs attention.";
+  return error instanceof Error ? error.message : "Sync failed.";
+}
+
+export const db = createDatabaseClient({
+  schema,
+  onError(error) {
+    console.warn(describeFailure(error));
+  },
+});
 ```
 
-See [Reactivity](/docs/client/reactivity#outside-react).
+Check `NotAllowedError` first. It extends `SyncRequestError` and has status 403, so `unauthorized` is also true. A refused download size needs a different client `load` mode or session policy; signing in again with the same policy won't fix it.
 
-**Required relations the rules don't prove readable** (`createEngine`, once per access plan):
+### Exported error classes
 
-```text
-clientdb: the read rules don't prove these required relations readable wherever their row is, so a client may read them as null: team.owner. Add $.canRead(row.<relation>) to the row's rule, give the target a rule that covers the row's readers, or mark the relation .mayBeUnreadable() (fromPrisma: models.<Model>.relations.<relation>.mayBeUnreadable) to type it nullable.
-```
+| Class from `@clientdb/client` | Details |
+| --- | --- |
+| `ReadOnlyError` | Synchronous write on a read-only client or session. Check `db.$session.readOnly`. |
+| `TransactionError` | `confirmed` rejected. Inspect `.rejection` for the transaction ID, code and message. |
+| `SyncRequestError` | `.status` is the HTTP status, or can be `0` for an interrupted stream. `.unauthorized` is true for 401 or 403. A network failure without an HTTP response can be an ordinary error instead. |
+| `NotAllowedError` | `SyncRequestError` with `.permission` equal to `"load"` or `"forceSync"`. A refused startup mode stops startup; a refused row recheck rejects that call. |
+| `SchemaOutdatedError` | `.serverSchema` and `.clientSchema` identify incompatible versions. Also used for protocol mismatches. Load compatible app code. |
+| `LocalStorageError` | A local storage operation timed out or IndexedDB could not be read or reset. Other storage failures can surface as platform errors. |
 
-See [Parents a viewer may not read](/docs/schema#parents-a-viewer-may-not-read).
+Invalid URLs, invalid filters, malformed writes and restricted deletes can also throw ordinary errors. A relative sync URL requires a page location. Outside a browser, provide an absolute `url`.
 
-**`anonymous` and the rules disagree** (the handler, outside production):
+### When to retry
 
-```text
-clientdb: some read rules use $.public, but this handler answers signed-out requests with 401, so nobody signed out sees those rows. Pass `anonymous: true` to serve them.
-```
+HTTP sync retries temporary failures with backoff. A failed explicit `$sync()` may still reject its caller. After fixing credentials, reconnect with `$reconnectNow()` or start a fresh client for the new session. A refused initial `$ready()` promise doesn't turn into a successful one. See [Authentication](/docs/server/auth) before switching accounts.
 
-**Large bootstraps** (once per user, above `bootstrapRowWarning`, default 20,000 rows):
+A failed automatic collection read can leave `status === "partial"`. Retry explicitly with `await collection.preload()`. For an already answered search use `await results.refresh()`. A failed refresh may leave a previous answer on screen. `isLoading` alone can't distinguish those outcomes.
 
-```text
-clientdb: a bootstrap for viewer u_42 sent 31,200 eager rows (todo: 28,000, comment: 3,200). Make large models lazy, or raise bootstrapRowWarning.
-```
+For `$action()`, throw from the callback when the application request failed. `fetch()` doesn't reject just because the response was a 4xx or 5xx. If only the following sync fails, the successful action still resolves. Retry sync, not the action.
 
-With `load: "all"` clients the warning reads `a load: "all" bootstrap … sent 48,210 rows`. See [Load modes](/docs/schema#load-modes) and, for whole-account downloads, [Load modes guarded by the server](/docs/guides/load-modes).
+### When to reload
 
-**`verifyJwt` without `audience`** (outside production): a JWKS-verified token without an audience check accepts tokens your auth provider issued for your other apps. Pass the audience your app's tokens carry.
+`db.$version === "updateAvailable"` means the models this client uses are still compatible. Offer an optional reload. `"reloadRequired"` means the client can't keep syncing and refuses writes. `onReloadRequired({ reload })` lets you replace the default browser confirmation with your own UI. A protocol mismatch can also set `$status` to `"outdated"`; handle `SchemaOutdatedError` even if the version callback hasn't run.
+
+### When storage fails
+
+If IndexedDB can't load, the client tries to reset the database and download again. If reset fails too, the client can run without local persistence. A write that hangs fails and a later operation can reopen storage. A reset can lose unsynced work. Don't call `$clear()` as a generic retry: it intentionally discards local rows and queued transactions.

@@ -4,15 +4,12 @@
  *
  * Each snippet is written into a copy of an example app (`docs-check/apps/<app>`) at the path its title names,
  * so its imports (`@/sync/db`, `../schema`) resolve to the app, and the snippets of one page build on each other.
- * Only errors inside snippets are reported. A page's snippets use the app named in `PAGE_APPS` (default `todo`);
- * a fence can pick another with `app="…"`.
- *
- * Untitled snippets are fragments of the page's app: names they use but don't import or declare (`db`, `todo`)
- * come from `FRAGMENT_CONTEXT`.
+ * Untitled examples run as standalone modules. No imports or declarations are injected.
  *
  * Run: `yarn docs:check`, or `yarn docs:check quick-start` for the pages whose path contains that text. It generates
  * the apps' Prisma Client and clientdb models first.
  */
+import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -25,38 +22,6 @@ const run = promisify(execFile);
 const root = fileURLToPath(new URL("..", import.meta.url));
 const checkDir = join(root, "docs-check");
 const outDir = join(checkDir, ".out");
-
-/** The app each docs page's snippets build on, when it isn't the todo app of the quick start. */
-const PAGE_APPS: Record<string, string> = {
-  "web/content/docs/public-api-overview.mdx": "framecast",
-  "web/content/docs/guides/force-sync.mdx": "framecast",
-};
-
-/** What an untitled fragment may use without importing it, per app: the name and the line that provides it. */
-const FRAGMENT_CONTEXT: Record<string, Record<string, string>> = {
-  todo: {
-    db: 'import { db } from "@/sync/db";',
-    Todo: 'import type { Todo } from "@/sync/db";',
-    Project: 'import type { Project } from "@/sync/db";',
-    schema: 'import { schema } from "@/sync/schema";',
-    permissions: 'import { permissions } from "@/sync/permissions";',
-    engine: 'import { engine } from "@/sync/engine";',
-    prisma: 'import { prisma } from "@/lib/prisma";',
-    createEngine: 'import { createEngine } from "@clientdb/server";',
-    createDatabaseClient: 'import { createDatabaseClient } from "@clientdb/client";',
-    useLive: 'import { useLive } from "@clientdb/react";',
-    todo: "declare const todo: Todo;",
-    project: "declare const project: Project;",
-    todoId: "declare const todoId: string;",
-    projectId: "declare const projectId: string;",
-    id: "declare const id: string;",
-    title: "declare const title: string;",
-    syncServer: 'declare const syncServer: ReturnType<typeof import("@clientdb/server").createSyncServer>;',
-    server: 'declare const server: import("node:http").Server;',
-  },
-};
-FRAGMENT_CONTEXT.framecast = { db: 'import { dashboardDb as db } from "@/sync/dashboardDb";' };
-FRAGMENT_CONTEXT.teams = { schema: 'import { schema } from "@/sync/schema";' };
 
 interface Snippet {
   /** Where it's shown, as `file:line`. */
@@ -112,32 +77,11 @@ export function markdownSnippets(file: string, defaultApp: string): Snippet[] {
   return snippets;
 }
 
-/** Imports and declarations a fragment needs from the page's app, for the names it uses without defining them. */
-function fragmentPrelude(code: string, app: string) {
-  const context = FRAGMENT_CONTEXT[app] ?? {};
-  const lines: string[] = [];
-  for (const [name, line] of Object.entries(context)) {
-    if (!new RegExp(`(?<![\\w$.])${name.replace("$", "\\$")}\\b`).test(code)) continue;
-    const defined = new RegExp(`(import[^;]*[{,\\s]${name}[\\s,}][^;]*from|(const|let|function|class|interface|type)\\s+${name}\\b|[(,{]\\s*${name}\\s*[:?][^:]|\\{[^}]*\\b${name}\\b[^}]*\\}\\s*=)`).test(code);
-    if (!defined) lines.push(line);
-  }
-  // a fragment's `Todo` type needs its import even when only `todo` is declared
-  if (lines.some((line) => line.includes(": Todo")) && !lines.some((line) => line.includes("type { Todo }")) && !/\bTodo\b.*from/.test(code)) {
-    const typeLine = context.Todo;
-    if (typeLine) lines.unshift(typeLine);
-  }
-  if (lines.some((line) => line.includes(": Project")) && !lines.some((line) => line.includes("type { Project }")) && !/\bProject\b.*from/.test(code)) {
-    const typeLine = context.Project;
-    if (typeLine) lines.unshift(typeLine);
-  }
-  return lines;
-}
-
 interface Variant {
   name: string;
   app: string;
-  /** Snippet files in this variant, by path relative to the variant, with the snippet and its line offset. */
-  files: Map<string, { snippet: Snippet; offset: number }>;
+  /** Snippet files in this variant, by path relative to the variant, with the snippet. */
+  files: Map<string, Snippet>;
   /** Files an earlier copy of the page checks, written here too so later snippets can import them. */
   inherited: Map<string, Snippet>;
 }
@@ -158,7 +102,7 @@ function variantsOf(snippets: Snippet[]) {
       if (!current || registers || (snippet.path && (current.files.has(snippet.path) || current.inherited.has(snippet.path)))) {
         // the new copy keeps the files the page showed so far, checked in the copy that showed them
         const inherited = new Map<string, Snippet>();
-        for (const [path, entry] of [...(current?.inherited ?? []), ...[...(current?.files ?? [])].map(([path, { snippet }]) => [path, snippet] as const)]) {
+        for (const [path, entry] of [...(current?.inherited ?? []), ...(current?.files ?? [])]) {
           if (!path.startsWith("src/snippets/")) inherited.set(path, entry);
         }
         current = { name: `${slug}-${app}-${variants.length}`, app, files: new Map(), inherited };
@@ -166,17 +110,17 @@ function variantsOf(snippets: Snippet[]) {
       }
       if (snippet.path) current.inherited.delete(snippet.path);
       if (snippet.path) {
-        current.files.set(snippet.path, { snippet, offset: 0 });
+        current.files.set(snippet.path, snippet);
       } else {
         fragment += 1;
-        current.files.set(`src/snippets/fragment${fragment}.${snippet.lang}`, { snippet, offset: 0 });
+        current.files.set(`src/snippets/fragment${fragment}.${snippet.lang}`, snippet);
       }
     }
     // a file the page shows further down (`./hooks`) is there for the snippets above it too
     const pageVariants = variants.filter((variant) => variant.name.startsWith(`${slug}-${app}-`));
     for (const [index, variant] of pageVariants.entries()) {
       for (const later of pageVariants.slice(index + 1)) {
-        for (const [path, { snippet }] of later.files) {
+        for (const [path, snippet] of later.files) {
           const known = variant.files.has(path) || variant.inherited.has(path);
           if (!path.startsWith("src/snippets/") && !known && !/interface Register\b/.test(snippet.code)) variant.inherited.set(path, snippet);
         }
@@ -189,19 +133,15 @@ function variantsOf(snippets: Snippet[]) {
 function writeVariant(variant: Variant) {
   const directory = join(outDir, variant.name);
   const app = join(checkDir, "apps", variant.app);
-  if (!existsSync(app)) throw new Error(`${[...variant.files.values()][0]?.snippet.source}: no example app "${variant.app}" in docs-check/apps`);
+  if (!existsSync(app)) throw new Error(`${[...variant.files.values()][0]?.source}: no example app "${variant.app}" in docs-check/apps`);
   cpSync(app, directory, { recursive: true, filter: (path) => !/(\.prisma|prisma\.config\.ts|[/\\]generated)$/.test(path) });
   if (existsSync(join(app, "src/generated"))) symlinkSync(join(app, "src/generated"), join(directory, "src/generated"), "dir");
   for (const [path, snippet] of variant.inherited) {
     mkdirSync(dirname(join(directory, path)), { recursive: true });
     writeFileSync(join(directory, path), snippet.code);
   }
-  for (const [path, entry] of variant.files) {
-    const { snippet } = entry;
-    const prelude = snippet.path ? [] : fragmentPrelude(snippet.code, variant.app);
-    entry.offset = prelude.length;
-    const isModule = /^\s*(import|export)\s/m.test(snippet.code) || prelude.length > 0 || /\bawait\b/.test(snippet.code);
-    const code = `${prelude.join("\n")}${prelude.length ? "\n" : ""}${snippet.code}${isModule ? "\nexport {};\n" : ""}`;
+  for (const [path, snippet] of variant.files) {
+    const code = `${snippet.code}\nexport {};\n`;
     mkdirSync(dirname(join(directory, path)), { recursive: true });
     writeFileSync(join(directory, path), code);
   }
@@ -254,6 +194,7 @@ async function typecheck(directory: string) {
     return "";
   } catch (error) {
     const { stdout, stderr } = error as { stdout?: string; stderr?: string };
+    if (!stdout?.includes("error TS")) throw error;
     return `${stdout ?? ""}${stderr ?? ""}`;
   }
 }
@@ -272,7 +213,7 @@ async function main() {
   const filter = process.argv[2];
   await generateApps();
   const docs = [...files(join(root, "web/content/docs"), /\.mdx$/)];
-  const readmes = [join(root, "README.md"), join(root, "swift/README.md"), ...readdirSync(join(root, "packages")).map((name) => join(root, "packages", name, "README.md")).filter(existsSync)];
+  const readmes = [join(root, "README.md"), join(root, "examples/todos/README.md"), join(root, "bench/README.md"), join(root, "bench/baseline/README.md"), join(root, "spec/README.md"), join(root, "swift/README.md"), ...readdirSync(join(root, "packages")).map((name) => join(root, "packages", name, "README.md")).filter(existsSync)];
   const page = "web/components/marketing/snippets.ts";
   const source = readFileSync(join(root, page), "utf8");
   const examples = landingCode.map((code, index): Snippet => ({
@@ -280,11 +221,24 @@ async function main() {
     page, app: "todo", lang: "ts", path: `src/landing/${index}.ts`, code,
   }));
   const snippets = [...docs, ...readmes]
-    .flatMap((file) => markdownSnippets(file, PAGE_APPS[relative(root, file)] ?? "todo"))
+    .flatMap((file) => markdownSnippets(file, "todo"))
     .concat(examples)
     .filter((snippet) => !filter || snippet.page.includes(filter));
 
   rmSync(outDir, { recursive: true, force: true });
+  // Execute the exact first example in isolation, not a second copy maintained in a test.
+  const firstPage = "web/content/docs/try.mdx";
+  if (!filter || firstPage.includes(filter)) {
+    const example = snippets.find((snippet) => snippet.page === firstPage);
+    const expected = /```text\n([\s\S]+?)```/.exec(readFileSync(join(root, firstPage), "utf8"))?.[1];
+    assert.ok(example && expected, "The first example needs code and expected output");
+    mkdirSync(outDir, { recursive: true });
+    const file = join(outDir, "checklist.mts");
+    writeFileSync(file, example.code);
+    const { stdout } = await run(process.execPath, ["--import", "tsx", file], { cwd: root });
+    assert.equal(stdout.trim(), expected.trim(), "The two-client output changed");
+  }
+
   const variants = variantsOf(snippets);
   const queue = variants.map((variant) => ({ variant, directory: writeVariant(variant) }));
   const failures: string[] = [];
@@ -293,7 +247,7 @@ async function main() {
       const output = await typecheck(job.directory);
       // Types alone don't catch invalid model selections, incomplete rules or a plan that can't compile.
       const engine = job.variant.files.get("src/sync/engine.ts");
-      if (!output && engine?.snippet.page === "web/content/docs/quick-start.mdx") {
+      if (!output && engine?.page === "web/content/docs/quick-start.mdx") {
         await import(pathToFileURL(join(job.directory, "src/sync/engine.ts")).href);
       }
       for (const line of output.split("\n")) {
@@ -303,10 +257,10 @@ async function main() {
         const path = relative(job.directory, join(job.directory, file)).replaceAll("\\", "/");
         const entry = job.variant.files.get(path);
         if (!entry) continue;
-        const [source, startLine] = entry.snippet.source.split(":") as [string, string];
-        const shown = Number(row) - entry.offset;
+        const [source, startLine] = entry.source.split(":") as [string, string];
+        const shown = Number(row);
         const at = `${source}:${Number(startLine) + shown}`;
-        failures.push(`${at}:${column} ${message}\n    ${entry.snippet.code.split("\n")[shown - 1]?.trim() ?? ""}`);
+        failures.push(`${at}:${column} ${message}\n    ${entry.code.split("\n")[shown - 1]?.trim() ?? ""}`);
       }
     }
   });

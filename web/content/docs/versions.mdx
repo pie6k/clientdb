@@ -1,0 +1,40 @@
+---
+navTitle: "Versions and upgrades"
+title: "Versions and compatibility"
+description: "Keep npm packages aligned and distinguish a package release from a source checkout or a schema change."
+---
+
+An app has two separate compatibility questions. Can this client speak to this server? And does the data the client expects still have the same fields? A package upgrade can change the first. A schema migration can change the second even if nobody updates a package.
+
+## Which packages should I install?
+
+The TypeScript examples here target the published 0.9.2 line. Install the same release of the `@clientdb` packages you use. Don't mix files built locally from a branch with npm packages in production.
+
+```bash
+npm ls @clientdb/schema @clientdb/core @clientdb/client @clientdb/server
+```
+
+Run this in each workspace if your server and browser have separate lockfiles. Check the [Swift guide](/docs/swift) separately: npm version numbers aren't Swift package references.
+
+The [two-client quickstart](/docs/try) runs directly against published packages. The [Next.js example](/docs/quick-start) compiles the repository checkout. A successful example run on a development branch doesn't establish that its fixes have shipped. The following changes are in the source checkout, **not** the 0.9.2 npm release:
+
+- Reactive `get(id)` and relation reads notify when the target disappears. Older clients may need another render to reflect a lost relationship.
+- Direct reads of filtered collections with `limit(0)` report an empty result even when unobserved. Don't use a zero limit to infer a count on older clients.
+- `$goOffline()` cancels a live connection still resolving its URL. React subscriptions survive suspended transitions and release abandoned renders.
+- Snapshot bootstraps avoid overlapping queries on one Postgres connection. Swift's limited `LiveQuery.count` now follows the visible row count; use `limit(nil).count` for the total.
+
+## Which schema does the client have?
+
+After the server responds, `db.$version` compares the schemas. It isn't an npm version.
+
+| Value | Effect | What to do |
+| --- | --- | --- |
+| `current` | Client and server schemas match. | Nothing. |
+| `updateAvailable` | The schema differs but the models this client uses haven't changed. | Offer a reload; sync can continue. |
+| `reloadRequired` | The client can't keep syncing its models and refuses writes. | Serve a current build and handle `onReloadRequired`. |
+
+Regenerate Prisma metadata if needed, rebuild both sides from the same schema and [apply the database changes](/docs/server/migrations). Test with a browser tab left open across the deployment, not only with a clean install.
+
+## How do I check an upgrade?
+
+Use two viewers in a test database. Keep one client offline with a pending edit, upgrade the server and reconnect it. Check that the write is confirmed or visibly refused and that the second viewer sees only allowed rows. Repeat with the new client. Include a membership removal and a write from outside clientdb. See [testing](/docs/guides/testing) for what the in-memory server cannot prove.

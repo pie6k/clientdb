@@ -29,7 +29,7 @@ export default async function DocPage({ params }: PageProps) {
   const doc = getDoc(slug);
   if (!doc) notFound();
   const { prev, next } = getNeighbours(slug);
-  const content = await renderMdx(doc.source);
+  const content = await renderMdx(doc.source, slug);
   return (
     <DocArticle
       title={doc.title}

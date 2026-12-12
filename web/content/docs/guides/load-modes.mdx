@@ -1,133 +1,102 @@
 ---
-title: "Load modes: how much a client downloads, guarded by the server"
-navTitle: "Load modes"
-description: "A client loads lazily, as the schema says, or everything its user can read. Your session callback decides the most each session may download, so staff never pull whole tables."
+navTitle: "Choose what loads"
+title: "Load the data a screen needs"
+description: "Choose startup data, fetch one project's todos on demand, distinguish empty from incomplete, and bound memory use."
 ---
 
-The schema says, per model, whether rows arrive at startup (`eager`) or when read (`lazy`). A client can override that for every model at once with `load`, and your session callback says the most each session may download. The examples use Framecast from the [API overview](/docs/public-api-overview).
+You can open a project with just its name and checklist, even if the user belongs to hundreds of projects. The important part is which question you ask first. “Todos for this project” gives the server a project ID. “All open todos, show ten” may need every todo the user can read.
 
-## The client's `load`
+## Choose what arrives at startup
 
-| `load` | At startup | Then |
-|---|---|---|
-| `"lazy"` | nothing | every model loads when read: by id, a unique field, a relation or a server query |
-| `"schema"` (default) | the schema's eager models | lazy models load when read |
-| `"all"` | every model the session can read | everything is on the device: reads never wait, and it works offline |
+By default the client follows the [schema](/docs/schema). A model with `load: "eager"` downloads at startup. Models default to `"lazy"` and load when you read them. A small project list might be eager, with todos loaded only for the project someone opens.
 
-A customer's own data is small and theirs, so the dashboard downloads all of it:
+The client's `load` option can override that choice for a particular app.
 
-```ts title="src/sync/dashboardDb.ts"
-"use client";
-import { createDatabaseClient, indexedDb } from "@clientdb/client";
-import { schema } from "./schema";
+| Client `load` | What a fresh client downloads at startup | Typical use |
+| --- | --- | --- |
+| `"schema"` (default) | Eager models and rows included through eager relations | Project list first, details on demand |
+| `"lazy"` | Session and sync information, no initial rows | A large account directory or project picker |
+| `"all"` | All readable rows of every synced model | A small workspace for offline use |
 
-export const dashboardDb = createDatabaseClient({
-  schema,
-  storage: indexedDb(),
-  load: "all",
-});
-```
+The server session sets a maximum in the order `"lazy"`, `"schema"`, `"all"`. The default maximum is `"schema"`. Asking for more can reject `db.$ready()` with `NotAllowedError`. A `"lazy"` session also refuses requests for a whole model. Changing load mode never grants access to more rows.
 
-Staff could read every customer, so the admin panel loads only what it opens:
+`await db.$ready()` waits for startup, not for every future lazy read. With [storage](/docs/storage), it can resolve before the network catches up.
 
-```ts title="src/sync/adminDb.ts"
-"use client";
-import { createDatabaseClient } from "@clientdb/client";
-import { mobxReactivity } from "@clientdb/mobx";
-import { schema } from "./schema";
+## Open a checklist in one batch
 
-export const adminDb = createDatabaseClient({
-  schema,
-  url: "/api/admin/sync",
-  load: "lazy",
-  readOnly: true,
-  eviction: { maxRows: 50_000 },
-  reactivity: mobxReactivity(),
-});
-```
+Build both collections from the route's `projectId`. You don't need to wait for the project row before asking for its todos.
 
-`load: "all"` with `eviction` is refused when the client is created: every model is held whole, so nothing could be evicted.
+```ts
+import { db } from "@/sync/db";
 
-## The session's `load`: what the server allows
+export async function loadChecklist(projectId: string) {
+  await db.$ready();
+  const project = db.project.where({ id: projectId });
+  const todos = db.todo.where({ projectId }).orderBy("title");
+  await Promise.all([project.preload(), todos.preload()]);
 
-A client's option is a request. The server decides, per session, the most its client may download:
-
-```ts title="src/sync/session.ts"
-import type { SyncSession } from "@clientdb/server";
-import { auth } from "@/lib/auth";
-import { getStaffLogin } from "@/lib/staff";
-import { staffClaim } from "./claims";
-
-export async function getSyncSession(request: Request, options: { asStaff: boolean }): Promise<SyncSession | null> {
-  const session = await auth.api.getSession({ headers: request.headers });
-  if (!session) {
-    return null;
-  }
-  const staffLogin = options.asStaff ? await getStaffLogin(session.user.id) : null;
-  const isStaff = staffLogin !== null;
-  return {
-    viewer: session.user.id,
-    claims: [staffClaim(isStaff)],
-    load: isStaff ? "lazy" : "all",
-    forceSync: isStaff,
-  };
+  if (!project.first) return null;
+  return { project: project.first, todos };
 }
 ```
 
-| Session `load` | The client may | Refused |
-|---|---|---|
-| `"lazy"` | load rows by id, unique field and relation, and run server queries | any bootstrap rows, and reading a model whole (`adminDb.user.all`) |
-| `"schema"` (default) | also bootstrap the eager models, and read any model whole | `load: "all"` |
-| `"all"` | also bootstrap every model | nothing |
+`preload()` fetches missing rows without reading the list. Calls made together share a batch, split as needed to fit server limits. If the data is already complete, there's nothing to fetch. `project.first` excludes archived projects; use `db.project.get(projectId)` after loading if you want to include them.
 
-The server checks on every bootstrap, pull and partial load, and on a live socket's `hello` and each session check. So the moment a user becomes staff, their next request is refused, whatever their client asks for. With `load: "lazy"`, groups granted later (a staff claim, say) bring no rows either: the client loads what it reads.
+## Know how much a read downloads
 
-Sync tokens carry the session's `load`, so a [live server on another host](/docs/transports/websocket) enforces it too.
+For a lazy model, the client needs a set of rows it can identify as complete. An equality on a **load key** identifies that set. Load keys are the ID, an unrestricted field marked `.unique()`, and a relation's foreign key.
 
-## When the server refuses
+| Read | What the client asks for if missing |
+| --- | --- |
+| `db.todo.get(todoId)` | The row with that ID |
+| `project.todos.all` | Todos whose `projectId` is the project's ID |
+| `db.todo.where({ projectId, done: false }).count` | Todos for that project, then filters `done` locally |
+| `db.todo.where({ done: false }).limit(10).all` | The whole readable model if `done` isn't a load key |
+| `db.todo.query({ limit: 10 }).all` | One server page, if [query rules](/docs/reference/permissions) allow it |
 
-The server answers 403 `{ code: "NotAllowed", permission: "load" }` (on a socket, that error and close code 4403). The client stops syncing, sets `$status` to `"offline"`, and `$ready()` rejects with a `NotAllowedError`:
+An index alone doesn't make a field a load key. Lists of values, range filters, `or` alternatives and function predicates don't select a single key either. Keep a project equality outside `or` to scope the download. For search without a suitable key, use a [server query](/docs/client/queries).
 
-```ts title="src/app/dashboard/startDashboard.ts"
-import { NotAllowedError } from "@clientdb/client";
-import { dashboardDb } from "@/sync/dashboardDb";
+An eager relation brings the rows pointing to the target along when the target loads. For example, `eager: true` on the todo's project relation brings the project's todos with the project. That's different from making the entire todo model eager.
 
-export async function startDashboard(): Promise<"ready" | "staff"> {
-  try {
-    await dashboardDb.$ready();
-    return "ready";
-  } catch (error) {
-    if (error instanceof NotAllowedError && error.permission === "load") {
-      return "staff"; // send staff to the admin panel instead
+## Distinguish empty from incomplete
+
+Reading `.all`, `.first`, `.last`, `.count`, `.isEmpty`, a collection's `.get()` or iterating starts a missing load. Reading a local collection's `.status` alone doesn't. Read the data first, then decide which message to show.
+
+```ts
+import { db } from "@/sync/db";
+
+export function watchChecklist(projectId: string, label: HTMLElement) {
+  const open = db.todo.where({ projectId, done: false });
+  return db.$effect(() => {
+    const count = open.count;
+    if (open.status === "complete") {
+      label.textContent = count === 0 ? "All done" : `${count} left`;
+    } else {
+      label.textContent = open.isLoading ? "Loading checklist…" : "Checklist incomplete";
     }
-    throw error;
-  }
+  });
 }
 ```
 
-`NotAllowedError` extends `SyncRequestError` (status 403), so code that already handles refused sessions keeps working.
+`"loading"` means a load is queued or in progress. `"partial"` means the device can't yet account for the full set. A failed automatic load stays partial; offer a retry that calls `preload()` and handles its rejection. `"complete"` means the requested set is covered, not that the network is online. For a [server query](/docs/reference/queries), completeness refers to the pages requested.
 
-## At scale
+## Limit how much stays in memory
 
-- A bootstrap that sends more than `bootstrapRowWarning` rows (20,000 by default) logs once per user, naming the largest models:
+```ts
+import { createDatabaseClient } from "@clientdb/client";
+import { schema } from "@/sync/schema";
 
-```text
-clientdb: a load: "all" bootstrap for viewer u_42 sent 48,210 rows (payment: 47,996). Return a smaller load from session() for viewers this large, or raise bootstrapRowWarning.
+export const db = createDatabaseClient({
+  schema,
+  load: "lazy",
+  eviction: { maxRows: 5000 },
+});
 ```
 
-- Rows stream in batches, and with a [snapshot store](/docs/server/engine) chunks per token are shared between users.
-- Since `load` is decided per session, a user with an unusually large account (a reseller, say) can get `"schema"` while everyone else gets `"all"`.
-- Changing a client's `load` between releases refetches the models it now holds differently: IndexedDB stores each model under its hash and how it's held.
+When a load puts the client over budget, it can drop older, least recently used loads as units, such as a project's todos or a search's pages. Reading an evicted collection can load it again.
 
-## Swift
+`maxRows` is a target, not a hard cap. Eager data, the load just received, observed results and rows with drafts or pending changes can keep the count higher. Dispose of effects you no longer need. The budget must be positive and can't be combined with `load: "all"`.
 
-```swift
-let db = try await ClientDB.open(
-  schema: .generated,
-  storage: SQLiteStorage(applicationSupport: "clientdb.sqlite"),
-  sync: SyncOptions(url: URL(string: "https://app.example.com/api/sync")!, token: { await Session.current.token() }),
-  load: .all // or .lazy, or .schema (the default)
-)
-```
+## Recheck a specific row
 
-A refused mode throws `SyncError.notAllowed(permission: .load, message:)` from `ready()`, and sync stops.
+`preload()` doesn't refresh a complete set. Use `db.$sync()` for routine changes. If a support tool needs to reread specific IDs from the database, `await db.todo.forceSync(ids)` rechecks those rows and their eager children. It requires `forceSync: true` on the server session. The returned `missing` IDs are absent or unreadable; the server doesn't distinguish the two.

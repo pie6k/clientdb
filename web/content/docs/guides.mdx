@@ -1,0 +1,31 @@
+---
+navTitle: "Choose a guide"
+title: "Choose a guide"
+description: "Start from the part of your app you want to change: a slow screen, an edit, a permissions rule or your deployment."
+---
+
+## I already have a Postgres app
+
+If you have a Prisma schema, [run the generator](/docs/schema/prisma) to pick up your existing column names, relationships and defaults. Leave server-only fields out before you send a single row. If clientdb will own the tables, [define models in TypeScript](/docs/schema) instead. Both approaches produce the same kind of schema for the rest of the app.
+
+Keep your current sign-in. [Turn a verified session into a viewer](/docs/server/auth), then [write read rules](/docs/server/permissions) for the projects they belong to. Being signed in answers **who** is asking; a rule answers **which rows** to send. You can [roll this out on one read-only route](/docs/thinking-in-clientdb) before changing how anyone writes data.
+
+## A screen feels slow
+
+If a project is already on the device, [filter and sort its tasks locally](/docs/client/queries). When a task changes, [let React track the fields it renders](/docs/client/reactivity) instead of fetching the list again. When several screens repeat the same calculation, [put it on a typed model](/docs/client/models).
+
+If the first visit is slow, measure how much the server sends. [Load large collections by project or page](/docs/guides/load-modes) and keep just the rows that most screens need in the first download. Don't confuse fewer downloaded rows with stricter permissions.
+
+## Someone needs to make an edit
+
+For an ordinary checkbox, [update the local object](/docs/client/mutations). For a form, collect changes first and save them together. To work through a train ride or a browser restart, [persist pending writes](/docs/storage). Show the difference between waiting for the server and [a write it refused](/docs/reference/errors).
+
+If closing the task also needs server logic, [run it inside the commit](/docs/server/writes) or [keep a Prisma mutation](/docs/schema/prisma-writes). An offline client can predict the result of a request; it cannot run that server code.
+
+## I'm connecting another client
+
+[Mount the HTTP endpoint](/docs/transports/http) in your server framework. Add WebSockets if other people's changes need to arrive before the next HTTP refresh. For a native app, [connect a Swift client](/docs/swift) to the same server. The same read rules apply there.
+
+## I'm putting this in production
+
+[Test two sessions](/docs/guides/testing), including an edit made after losing access. [Prepare Postgres](/docs/server/postgres) using a role that can install triggers. For a schema change, [plan the migration](/docs/server/migrations) and check [older client compatibility](/docs/versions). When the screen and database disagree, [trace one missing update](/docs/troubleshooting) before clearing local state.

@@ -1,162 +1,66 @@
 # clientdb for Swift
 
-The iPhone and Mac client for [clientdb](https://clientdb.com). Build your native apps on the same data as your web app: each keeps its own copy on the device, in SQLite, so it opens instantly, works offline, and shows a change from another device as soon as it's saved.
-
-Models are generated from your schema, so `todo.title`, `project.todos` and `Todo.Insert` are typed. Reading is a plain property access, and a change shows on screen immediately and is saved in the background.
-
-iOS 17 / macOS 14+, Swift 6. Linux builds and tests everything except the SwiftUI helpers.
+clientdb gives SwiftUI a local copy of the rows a viewer can read. A tap can update the screen without a round trip. The client syncs changes with your server, rolls back rejected writes and updates the same observable objects when another device edits a row.
 
 ## Install
 
-1. In your server project, save this script:
+Add `https://github.com/pie6k/clientdb` in Xcode or Swift Package Manager. Use the published `0.9.2` tag for a pinned build. The package uses Swift tools 6.0 and targets iOS 17 and macOS 14 or later.
 
-```ts
-// scripts/export-schema.ts
-import { writeFileSync } from "node:fs";
-import { exportSchema } from "@clientdb/schema";
-import { schema } from "../src/sync/schema";
+- Add `ClientDB` and `ClientDBCore` to your target. Add `ClientDBSQLite` if edits should survive a restart.
+- Export the server's [schema](https://clientdb.com/docs/schema) with `exportSchema` from `@clientdb/schema`. Save `JSON.stringify(exportSchema(schema))` as `clientdb.schema.json` among the target's inputs.
+- Attach `ClientDBPlugin` as a build tool and build the target. Alternatively, run `swift run clientdb-codegen clientdb.schema.json ClientDBModels.swift` from a package checkout and compile the generated file yourself.
 
-writeFileSync("clientdb.schema.json", JSON.stringify(exportSchema(schema)));
-```
+The generator creates `Schema.generated`, model classes, typed inserts and updates, and collections like `db.todos`. Re-export after a schema change. Put your own methods in extensions.
 
-Run `npx tsx scripts/export-schema.ts` from the server project root now and whenever the schema changes. If you use Prisma, run `npx prisma generate` first: it generates the TypeScript models, not `clientdb.schema.json`.
+## Try a project checklist
 
-2. Add the package. In Xcode: **File → Add Package Dependencies…**, paste `https://github.com/pie6k/clientdb`, choose "Up to Next Major Version" from `0.9.2`, and add the **ClientDB** and **ClientDBSQLite** products to your app target. (`ClientDBCore` comes with them; add it alone only if you build your own client on the replica.)
-
-3. Put `clientdb.schema.json` in your app target, then enable the plugin that generates the models: target → **Build Phases → Run Build Tool Plug-ins → +** → **ClientDBPlugin**. On the first build Xcode asks you to trust the plugin once: choose **Trust & Enable**. Headless builds on CI can't answer that prompt: pass `-skipPackagePluginValidation` to `xcodebuild`, or it stops at "Validate plug-in ClientDBPlugin".
-
-With SwiftPM instead of an Xcode project:
+For a `Project` with a `todos` relation and a `Todo` with a Boolean `done` field, this function returns a live list of outstanding work. Keep the query and read its `rows` in a SwiftUI view.
 
 ```swift
-// Package.swift
-dependencies: [
-  .package(url: "https://github.com/pie6k/clientdb", from: "0.9.2"),
-],
-targets: [
-  .target(
-    name: "App",
-    dependencies: [
-      .product(name: "ClientDB", package: "clientdb"),
-      .product(name: "ClientDBSQLite", package: "clientdb"),
-    ],
-    plugins: [.plugin(name: "ClientDBPlugin", package: "clientdb")]
-  ),
-]
-```
-
-## Example
-
-The same todo app as on [clientdb.com](https://clientdb.com): projects, members and todos.
-
-```swift
-// TodosApp.swift
 import ClientDB
-import ClientDBSQLite
-import SwiftUI
 
-@main
-struct TodosApp: App {
-  @State private var db: ClientDB?
-
-  var body: some Scene {
-    WindowGroup {
-      if let db {
-        TodosView().environment(db).syncsOnForeground(db)
-      } else {
-        ProgressView().task { db = try? await openDatabase() }
-      }
-    }
-  }
+@MainActor
+func remainingTodos(for project: Project) -> LiveQuery<Todo> {
+    return project.todos
+        .where(\.done == false)
+        .sorted(by: \.title)
 }
 
 @MainActor
-func openDatabase() async throws -> ClientDB {
-  let db = try await ClientDB.open(
-    schema: .generated,
-    storage: SQLiteStorage(applicationSupport: "clientdb.sqlite"),
-    sync: SyncOptions(
-      url: URL(string: "https://app.example.com/api/sync")!, // the endpoint from @clientdb/server
-      realtime: true,
-      token: { await Session.current.token() } // your auth; the server decides who the user is
-    )
-  )
-  try await db.ready() // usable from the device copy, or the network on first launch
-  return db
+func completeTodo(_ todo: Todo) throws -> Mutation {
+    return try todo.update { changes in
+        changes.done = true
+    }
 }
 ```
 
+The completed todo leaves the list immediately. In a synced app, use `try await mutation.confirmed()` if you need to know whether the server accepted the edit. For previews or tests, create `ClientDB(schema: .generated)` without a server and skip the wait.
+
+## Keep edits across launches
+
+Open the database once per account. Give each account its own SQLite filename. Pass the URL where the server mounts sync, not a specific endpoint, and return the current bearer token from the closure.
+
 ```swift
-// TodosView.swift
 import ClientDB
-import SwiftUI
+import ClientDBCore
+import ClientDBSQLite
+import Foundation
 
-struct TodosView: View {
-  @Environment(ClientDB.self) private var db
-  @Live(.where(\.done == false).sorted(by: \.createdAt)) var todos: [Todo]
-
-  var body: some View {
-    List(todos) { todo in
-      Toggle(todo.title, isOn: Binding(
-        get: { todo.done },
-        set: { done in try? todo.update { $0.done = done } } // on screen now, saved in the background
-      ))
-    }
-    .toolbar {
-      Button("Add") {
-        guard let projectID = todos.first?.projectId, let viewerID = db.session.viewerId else { return }
-        _ = try? db.todos.create(.init(title: "New todo", projectId: projectID, authorId: viewerID))
-      }
-    }
-  }
+@MainActor
+func openDatabase(
+    syncURL: URL,
+    filename: String,
+    token: @escaping @Sendable () async throws -> String?
+) async throws -> ClientDB {
+    let storage = try SQLiteStorage(applicationSupport: filename)
+    return try await ClientDB.open(
+        schema: .generated,
+        storage: storage,
+        sync: SyncOptions(url: syncURL, token: token)
+    )
 }
 ```
 
-`Insert` has every field the client may write, including `authorId`: pass `db.session.viewerId` yourself. The server's rules check the value (`enforce: ($) => ({ authorId: $.viewer.id })`) and reject a write that names someone else; they never fill it in.
+The app can use cached rows and pending writes as soon as `open` returns. `try await db.ready()` waits for initial data if needed. Lazy lists fetch on read; `try await project.todos.preload()` waits for one project's todos. Use `await db.close()` to stop sync and preserve pending work. `await db.clear()` discards it and restarts configured sync.
 
-More in the [Swift guide](https://clientdb.com/docs/swift):
-
-- Queries chain and stay current as data changes: `let open = project.todos.where(\.done == false).sorted(by: \.createdAt).limit(20)`. `open.count` is `open.rows.count` (at most 20); `open.limit(nil).count` counts all matches. Use `db.live(Query<Todo>.where(\.projectId == id))` for a query built elsewhere.
-- Server queries search rows that aren't on the device: `db.todos.query(where: .contains(\.title, "launch", caseInsensitive: true), sortedBy: \.createdAt, .descending, limit: 20)` returns a `ServerQuery` with `rows`, `status`, `hasMore`, `loadMore()` and `refresh()`. The model's `query` rules on the server say which fields and operators are allowed. Alternatives: `.or([.contains(\.name, text, caseInsensitive: true)], [.contains(\.email, text, caseInsensitive: true)])`.
-- Writes: `create`, `update`, `archive`, `delete`, `db.transaction { … }` for several changes saved together, and `db.undo()`.
-- Cascades follow the schema's `onDelete`: deleting a team deletes the rows whose relation to it says `cascade` (`onDelete: Cascade` in `schema.prisma`), and undo restores them; `setNull` references are cleared and `restrict` ones refuse the delete. A row counts as archived (`isArchived`, hidden by default) while any row it cascades from is archived.
-- Forms: `todo.edit { … }` keeps unsaved edits on top of the row, then `save()` or `revert()`.
-- Server actions: `try await db.action(optimistic: { db in try db.todos[id]!.update { $0.done = true } }) { try await api.complete(id) }` shows the change at once and drops it once the server's own write has synced. `db.preview { … }` and `db.discardPreview(_:)` do the same by hand.
-- Loading: models are `eager` (loaded at sign-in) or `lazy` (fetched by the key a read uses, like `todo.comments`, or whole on other reads). `todo.comments.status`, `todo.comments.preload()`. `ClientDB.open(…, load: .lazy)` makes every model lazy, and `load: .all` every model eager (when the server's session allows it; otherwise `SyncError.notAllowed(permission: .load, …)`).
-- Repairs: `try await todo.forceSync()` or `try await db.todos.forceSync(ids)` asks the server to re-read rows (and their eager children) from its database and send every difference to every device; the session must allow `forceSync`.
-- Memory: `ClientDB.open(…, eviction: .maxRows(5_000))` keeps at most that many rows. Past it, the loads used longest ago (a todo's comments, a server query's pages) are dropped whole, and a query over them reads `.partial` and loads again when read. What the app still holds stays: a `LiveQuery`, a `ServerQuery` or an entity keeps the loads it reads. Eager models and rows with unsent writes or drafts always stay.
-- Session: `db.session` has the signed-in `viewer` (`viewerId`), its claims and `readOnly`. Declare a claim with the server's name and kind (`let staff = Claim("staff")`, `Claim("currentTeam").uuid()`) and read it with `db.session.claim(staff)`; `db.viewer(User.self)` is the viewer's row. Writes in a read-only session (or with `open(…, readOnly: true)`) throw `CoreError` `.readOnly`. Restricted fields the viewer may not read are `nil`, with `todo.isHidden(\.secret)`; generated fields are read-only.
-- `try await db.sync()` returns once the device has everything the server had when it was called. `await db.clear()` deletes the local data and loads it again (signing out); a different viewer's stored data is deleted automatically.
-- `db.syncStatus` is `bootstrapping`, `syncing`, `online`, `offline(reason)` (retried with backoff) or `outdated` (the server runs a newer protocol, or changed a model this build uses; update the app). `db.version` is `.current`, `.updateAvailable` (the server only added models; sync goes on) or `.reloadRequired` (writes throw; `SyncOptions(onReloadRequired:)` runs once).
-
-Add your own logic in extensions of the generated classes; never edit the generated files:
-
-```swift
-extension Todo {
-  func rename(_ title: String) throws {
-    try update { $0.title = title.trimmingCharacters(in: .whitespaces) }
-  }
-}
-```
-
-## Modules
-
-| Module | What |
-|---|---|
-| `ClientDB` | The app-facing database: typed entities, live queries, writes, undo, sync over HTTP and WebSocket. Observation-based. |
-| `ClientDBSQLite` | SQLite storage on GRDB: rows, sync state, and the queue of unsent changes. |
-| `ClientDBPlugin` | SwiftPM build-tool plugin: generates the model classes from `clientdb.schema.json`. |
-| `ClientDBCore` | The platform-neutral replica ([`spec/replica.md`](../spec/replica.md)); passes every vector in [`spec/vectors`](../spec/vectors). |
-
-## Tests
-
-```sh
-swift test                                             # vectors, codegen golden files, client, storage, sync (fake server)
-CLIENTDB_TEST_PG=postgres://… swift/E2E/run.sh         # against the real server (needs `corepack enable && yarn install` at the repo root)
-CLIENTDB_UPDATE_GOLDEN=1 swift test --filter Golden    # after a generator change
-```
-
-On Linux, `URLSession` WebSockets need a libcurl built with WebSocket support (Ubuntu's is not); without one, realtime falls back to polling. CI builds one so the e2e job covers the live path.
-
-## License
-
-Apache-2.0. See [LICENSE](LICENSE).
+The [Swift guide](https://clientdb.com/docs/swift) walks through the checklist from an in-memory test to a SwiftUI screen. The [Swift API reference](https://clientdb.com/docs/reference/swift) covers query limits by version, pagination, transactions, undo, storage and sync errors.

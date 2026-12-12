@@ -1,0 +1,56 @@
+---
+navTitle: "Troubleshooting"
+title: "Troubleshoot missing data and edits"
+description: "Separate a local rendering problem from a permissions decision, an incomplete load or a failed sync."
+---
+
+First check the client that shows the problem. Inspect status and counts without dumping rows or session credentials into logs.
+
+```ts
+import { db } from "@/sync/db";
+
+const stop = db.$effect(() => {
+  console.log({
+    status: db.$status,
+    version: db.$version,
+    pending: db.$pendingCount,
+    role: db.$role,
+  });
+});
+
+// Call stop() when you finish debugging.
+```
+
+## The loading screen never finishes
+
+`$ready()` starts the client. On a first visit without saved data, a network outage keeps it waiting. Check the request to `/api/sync/bootstrap`. A 404 often means the client URL and route disagree; in Next.js the route needs the catch-all segment `[...path]`. A 401 means the server didn't accept a session. Verify cookies reach the route and the [session callback](/docs/server/auth) returns a viewer ID. Handle rejected readiness in an error boundary when using React's `ready` prop.
+
+If setup fails before the first response, verify `DATABASE_URL`, run the [setup command](/docs/server/postgres) with the intended engine module and confirm the app uses the same database. A static host alone can't run the sync route.
+
+## The list is empty or the count is too small
+
+Check the collection's `status` before treating zero as a result. `partial` or `loading` means some rows may be missing. Check [load modes](/docs/guides/load-modes) on the model, client and session. For a paged server query, count the results as a page, not as a database total.
+
+If the collection is complete, compare the server's viewer ID to the membership row and check the [read rule](/docs/server/permissions). A missing row can mean “not readable” as well as “doesn't exist.” Test with the same viewer, not a database administrator.
+
+## The task changed but React didn't
+
+Read the actual field inside `live` or `useLive`. Returning a task from `useLive` and reading `task.done` later may only track which task was selected. A copied object from `toJSON()` is a snapshot. With MobX use `observer` instead of `useLive`. See [React subscriptions](/docs/client/reactivity).
+
+## The checkbox changes back
+
+An immediate change followed by a rollback usually means the write reached the server and was refused. Inspect the [transaction rejection](/docs/reference/errors), especially the operation, allowed fields and viewer's current membership. Confirm `done` is writable, not merely readable. Waiting for a successful HTTP response isn't equivalent to waiting for the transaction's `confirmed` promise.
+
+## A write stays pending
+
+Check connectivity and `onError`. A tab with `$role === "follower"` can be healthy without its own connection. With persistence enabled, another tab normally owns it. `await db.$sync()` asks for a new sync. If `$version` is `reloadRequired`, load the current app code. Don't use `$clear()` as a retry button: it deletes pending writes.
+
+## A server edit never appears
+
+Start with a known readable row that the device already holds. Commit the change, then call `$sync()`. If that works, check the [HTTP schedule or WebSocket connection](/docs/transports/http). If a row only *now* matches a server query, call the query's `refresh()` to discover new matches.
+
+If even a known row stays stale, check the table mapping, database and capture triggers. Regenerate Prisma metadata after schema changes and repeat [setup](/docs/server/migrations). A successful mutation against a different database won't update this client.
+
+## An offline edit disappeared after reload
+
+Without a storage adapter, edits live in memory. With IndexedDB, check storage errors, database name, sign-out cleanup and whether the browser cleared site data. Confirm the app shell itself can load offline. [Offline storage](/docs/storage) covers which parts clientdb saves.

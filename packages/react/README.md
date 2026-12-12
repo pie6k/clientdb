@@ -1,54 +1,72 @@
 # @clientdb/react
 
-React bindings for [clientdb](https://clientdb.com). The data is already on the device, so components read it directly and re-render when what they read changes.
+React bindings for [clientdb](https://clientdb.com/docs). Render a checklist directly from your typed database client. When someone checks a todo or a teammate edits its title, the components that read those values update.
 
-## Install
+In a React 18+ app, run `npm install @clientdb/react @clientdb/client @clientdb/schema`. Start with the [Next.js guide](https://clientdb.com/docs/quick-start) if you don't have a client yet.
 
-```bash
-npm install @clientdb/client @clientdb/react
-```
+## Render a project checklist
 
-## Example
+Mount a single stable client in `DatabaseProvider`. `ready` shows the fallback during startup. A project's todos can still load on demand, so the list checks its own status.
 
 ```tsx
-// src/app/Todos.tsx
-import { live, useLive } from "@clientdb/react";
-import { db, type Todo } from "@/sync/db";
+import { DatabaseProvider, live } from "@clientdb/react";
+import { db } from "@/sync/db";
 
-// useLive() re-renders the component when the value it returns changes
-export function Todos({ projectId }: { projectId: string }) {
-  const todos = useLive(() => {
-    return db.todo.where({ projectId }).orderBy("createdAt").all;
-  });
+const Checklist = live(({ projectId }: { projectId: string }) => {
+  const list = db.todo.where({ projectId }).orderBy("title");
+  const todos = list.all;
   return (
-    <ul>
+    <section>
+      {list.status !== "complete" && <p>Checklist incomplete</p>}
       {todos.map((todo) => {
-        return <TodoRow key={todo.id} todo={todo} />;
+        return (
+          <label key={todo.id}>
+            <input
+              type="checkbox"
+              checked={todo.done}
+              disabled={db.$session.readOnly}
+              onChange={(event) => {
+                todo.update({ done: event.currentTarget.checked });
+              }}
+            />
+            {todo.title}
+          </label>
+        );
       })}
-    </ul>
-  );
-}
-
-// live() re-renders the component when anything it read changes
-const TodoRow = live(({ todo }: { todo: Todo }) => {
-  return (
-    <li>
-      <input type="checkbox" checked={todo.done} onChange={() => { todo.update({ done: !todo.done }); }} />
-      {todo.title}
-    </li>
+    </section>
   );
 });
+
+export function ProjectScreen({ projectId }: { projectId: string }) {
+  return (
+    <DatabaseProvider db={db} ready fallback={<p>Opening projects…</p>}>
+      <Checklist projectId={projectId} />
+    </DatabaseProvider>
+  );
+}
 ```
 
-## What's inside
+`live()` tracks the fields, relations and collections read during render. If you move the label into a child component and pass it a todo, wrap the child in `live()` too.
 
-- `live(component)`: tracks every field and relation the component reads.
-- `useLive(() => value)`: re-renders when the returned value changes.
-- `DatabaseProvider` and `useDatabase()`: shows a fallback until the data is ready.
-- `useTransactionErrors(listener)`: tells the user when the server refused a change.
+## Subscribe to a single value
 
-See [Reactivity](https://clientdb.com/docs/client/reactivity). Full documentation: [clientdb.com/docs](https://clientdb.com/docs).
+```tsx
+import { useDatabase, useLive } from "@clientdb/react";
+import type { db } from "@/sync/db";
 
-## License
+export function ProjectName({ projectId }: { projectId: string }) {
+  const database = useDatabase<typeof db>();
+  const name = useLive(() => {
+    return database.project.get(projectId)?.name;
+  });
+  return <span>{name ?? "Project"}</span>;
+}
+```
 
-Apache-2.0. See [LICENSE](LICENSE).
+Read `.name` inside `useLive()` so a rename triggers a render. The selector sees the latest props without a dependency array. `useDatabase()` needs a provider; `useLive()` with an imported signals client also works without one.
+
+Use `useTransactionErrors(listener)` under the provider for rolled-back edits. With a MobX client, use `observer()` from `mobx-react-lite` instead of `useLive()`.
+
+[React guide](https://clientdb.com/docs/client/reactivity) · [Loading data](https://clientdb.com/docs/guides/load-modes) · [Writes](https://clientdb.com/docs/client/mutations) · [Errors](https://clientdb.com/docs/reference/errors)
+
+License: [Apache-2.0](LICENSE).

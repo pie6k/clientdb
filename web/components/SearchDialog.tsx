@@ -37,6 +37,7 @@ export function SearchButton() {
 
   useEffect(() => {
     if (open && !entries) void loadIndex().then(setEntries);
+    if (!open) setQuery("");
   }, [open, entries]);
 
   const results = useMemo(() => rank(entries ?? [], query), [entries, query]);
@@ -110,12 +111,17 @@ function rank(entries: SearchEntry[], query: string) {
     }
     if (heading.includes(query.toLowerCase().trim())) score += 4;
     if (!entry.href.includes("#")) score += 1;
+    if (entry.section === "API reference" && /[$.()]|[a-z][A-Z]/.test(query)) score += 3;
     scored.push({ entry, score });
   }
   return scored
     .sort((a, b) => b.score - a.score)
     .slice(0, 40)
-    .map(({ entry }) => entry);
+    .map(({ entry }) => {
+      const match = entry.text.toLowerCase().indexOf(words[0]!);
+      const start = match > 50 ? entry.text.lastIndexOf(" ", match - 32) + 1 : 0;
+      return { ...entry, text: (start ? "…" : "") + entry.text.slice(start, start + 200) };
+    });
 }
 
 function groupBySection(entries: SearchEntry[]) {

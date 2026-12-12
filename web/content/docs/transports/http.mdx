@@ -1,209 +1,139 @@
 ---
-title: "HTTP: pull and push (no sockets)"
 navTitle: "HTTP and Next.js"
-description: "Sync over plain HTTP: the Next.js route handler and its session callback, read-only routes, a fetch-standard handler for any runtime, the endpoints, and when the client syncs."
+title: HTTP and WebSockets
+description: Mount the sync endpoints on a Fetch or Node server and add live updates on the same host or a separate process.
 ---
 
-By default, clientdb syncs over plain HTTP: no long-running process and no WebSocket. The device pulls on load, on focus, after writes and every 30 seconds while the tab is visible; a pull also carries the device's unsent writes, so one round trip sends and receives. The server works out the order of writes inside the requests themselves, so any number of serverless instances can run at once.
+The checklist works over HTTP alone. A client downloads its first rows, sends edits and picks up changes through the same base URL, `/api/sync` by default. Add a WebSocket if a teammate should see a checkmark as soon as it changes. Keep the HTTP routes: live clients still use them for the initial download and on-demand reads.
 
-## Next.js App Router
+## Mount a Fetch handler
 
-The examples use the todo app from the [quick start](/docs/quick-start).
+`createFetchHandler(engine, options)` returns `(request: Request) => Promise<Response>`. Route **only** `/api/sync/*` to it. It matches the final path segment, so your router owns the prefix. Use a runtime with a Postgres connection. A serverless function doesn't need a background worker.
 
-```ts title="src/app/api/sync/[...path]/route.ts"
-import { clientdbHandler } from "@clientdb/server/next";
-import { auth } from "@/lib/auth"; // e.g. Better Auth
-import { getStaffLogin } from "@/lib/staff";
-import { supportClaim } from "@/sync/claims";
-import { engine } from "@/sync/engine";
-
-export const { GET, POST } = clientdbHandler(engine, {
-  session: async (request) => {
-    const session = await auth.api.getSession({ headers: request.headers });
-    if (!session) {
-      return null; // signed out: 401
-    }
-    return {
-      viewer: session.user.id, // the id of the signed-in user's `User` row
-      claims: [supportClaim(Boolean(await getStaffLogin(session.user.id)))], // declareClaim("support") in src/sync/claims.ts
-      readOnly: session.user.suspendedAt !== null, // suspended users still see their todos, but can't change them
-    };
-  },
-});
-```
-
-No route segment config is needed: route handlers run on Node.js by default (Postgres needs TCP), and a handler that reads the request is always dynamic. Don't add `export const runtime` or `export const dynamic`: Next 16 rejects both when `cacheComponents` is on, which `create-next-app` enables by default.
-
-### The session
-
-`session(request)` is the only place the server learns who is asking: the device never says who it is. It runs on every request, and every few minutes on an open WebSocket. Return `null` when nobody is signed in, or:
-
-| Field | Meaning |
-|---|---|
-| `viewer` | the id of the signed-in user's row in the viewer model |
-| `claims` | [claims](/docs/server/permissions#claims-values-the-session-callback-sets) given their values for this session: `[supportClaim(isOnShift), currentTeamClaim(teamId)]`. A claim is whatever you set here, and grants what the rules using it say, so set it only from something you checked; a claim left out is `false` or `null` |
-| `readOnly` | the session may read but not write: its writes are refused with `ReadOnly`, and the client's write methods throw `ReadOnlyError` |
-| `tenant` | for engine-owned tables split by tenant (see [Postgres](/docs/server/postgres#tenancy)); Prisma tables have one |
-
-The device learns the outcome: `db.$viewerId`, `db.$session.claim(supportClaim)` and `db.$session.readOnly`.
-
-### Options
-
-| Option | Default | Meaning |
-|---|---|---|
-| `session` | | the session callback above |
-| `anonymous` | `false` | `true`: a `null` session gets an anonymous, read-only session that sees only `$.public` rows, instead of 401. In development the handler warns when this and the rules disagree |
-| `readOnly` | `false` | every session on this route is read-only (below) |
-| `tokens` | | `{ secret, ttlSeconds? }`: adds `GET …/token`, which hands out short-lived sync tokens carrying the session, for live updates on another host. The secret needs at least 32 characters (`openssl rand -base64 32`). See [WebSocket](/docs/transports/websocket) |
-| `inlineSequencing` | `true` | order writes inside requests. Set `false` only when a background `engine.start()` runs elsewhere |
-| `cors` | off | `{ origin, credentials? }`: answer browser pages on other origins. See [Node.js servers](/docs/transports/node#clients-on-another-origin) |
-| `bodyLimit` | 16 MiB | larger request bodies get 413. A pull carries every write a device made offline, so keep it well above your largest backlog |
-| `downloadIdleTimeoutMs` | 60,000 | a first download or a pull whose device takes nothing for this long is ended. Downloads are read page by page in short transactions, so a slow or vanished device never holds a database connection; this frees what remains |
-| `onError` | `console.error` | `(error, request) => void`: called with every request that failed on the server's side (an unexpected error answered 500, a transient database error answered 503) and with every bootstrap or pull stream that failed after it started. Refusals and invalid requests aren't reported. Send these to your error tracker: `onError: (error, request) => Sentry.captureException(error, { extra: { path: new URL(request.url).pathname } })` |
-
-`createFetchHandler` takes the same options. For a long-running Node.js server (node:http, Express, Fastify, Hono), see [Node.js servers](/docs/transports/node).
-
-### Read-only routes
-
-A route with `readOnly: true` serves bootstraps, pulls, loads and queries, and refuses every write with `ReadOnly`, whatever the session says. Use it for a second endpoint, such as a wall display that shows a project's todos:
-
-```ts title="src/app/api/display-sync/[...path]/route.ts"
-import { clientdbHandler } from "@clientdb/server/next";
-import { getSyncSession } from "@/sync/session";
-import { engine } from "@/sync/engine";
-
-export const { GET, POST } = clientdbHandler(engine, {
-  session: getSyncSession,
-  readOnly: true,
-});
-```
-
-The client for it passes `url: "/api/display-sync"` and `readOnly: true`, so its types have no write methods (see [Read-only clients](/docs/client/mutations#read-only-clients)).
-
-## Any fetch-standard runtime
-
-`createFetchHandler` takes a `Request` and returns a `Response`. `verifyJwt` is a session callback that checks a bearer token from your auth provider:
-
-```ts title="src/worker.ts"
+```ts
 import { createFetchHandler, verifyJwt } from "@clientdb/server";
-import { engine } from "./sync/engine";
+import { engine } from "@/sync/engine";
 
-const handler = createFetchHandler(engine, {
-  // reads the bearer token, checks its signature and expiry
+export const handleSync = createFetchHandler(engine, {
   session: verifyJwt({
     jwks: "https://auth.example.com/.well-known/jwks.json",
-    issuer: "https://auth.example.com",
-    audience: "https://app.example.com", // the audience your app's tokens carry
-    session: (claims) => {
-      return claims.sub ? { viewer: claims.sub } : null;
-    },
+    issuer: "https://auth.example.com/",
+    audience: "checklist",
+  }),
+});
+```
+
+Use your provider's settings or an [existing cookie session](/docs/server/auth). For the [Next.js App Router](/docs/quick-start), `clientdbHandler(engine, options)` from `@clientdb/server/next` returns `GET` and `POST` handlers for `app/api/sync/[...path]/route.ts`. If your router needs an explicit `OPTIONS` handler for CORS, export the Fetch handler for that method too.
+
+Without live updates, the client normally syncs on load, after writes, on focus and every 30 seconds while visible. `await db.$sync()` asks for an immediate round trip.
+
+## Run HTTP and live updates on Node
+
+`createSyncServer(engine, options)` adds a WebSocket endpoint at `{basePath}/live`. This dedicated server owns the entire HTTP listener:
+
+```ts
+import { createServer } from "node:http";
+import { createSyncServer, verifyJwt } from "@clientdb/server";
+import { engine } from "@/sync/engine";
+
+const server = createServer();
+const sync = createSyncServer(engine, {
+  session: verifyJwt({
+    jwks: "https://auth.example.com/.well-known/jwks.json",
+    issuer: "https://auth.example.com/",
+    audience: "checklist",
   }),
 });
 
-export default { fetch: (request: Request) => handler(request) };
+sync.attach(server);
+server.listen(3000);
 ```
 
-## Endpoints
+On the same origin, set `live: true` on `createDatabaseClient`. For the JWT example, also supply `token` to return a current provider token. The client appends `/live` and uses `ws:` or `wss:` to match HTTP or HTTPS.
 
-All under the route's base URL (`/api/sync` above). The message shapes are in [Wire protocol](/docs/reference/protocol).
+### Attach to an existing server
 
-| Request | Response |
-|---|---|
-| `GET /bootstrap` | NDJSON: `meta`, the rows of every eager model with their [eager relations](/docs/schema#eager-relations), `end`. `?models=a,b` sends only those models; `?load=lazy` only `meta` and `end`, for a client that loads every model when read; `?load=all` every model, when the session allows it ([Load modes](/docs/guides/load-modes)) |
-| `POST /pull` | NDJSON: `meta`, `actions`, `replay` answers, then `end` with `syncId`, `confirmed` and `rejected`; or `revalidate` (the log was pruned past the device), `reset` (the server was restored from a backup) or `interestUnknown`. Sends the device's unsent transactions first |
-| `POST /partial` with `{ loads: [{ model, field, key }] }` | `{ actions, covered, stamp, tokens, planHash }`: the rows of every load (the client batches the reads of one tick, up to the server's `limits.loads`, 1,000, per request), the parents they need, and the loads they cover completely |
-| `POST /revalidate` | reads what the device holds again, with digests: unchanged items answer `same` ([protocol](/docs/reference/protocol#revalidation)) |
-| `POST /query` | one page of a [server query](/docs/client/queries#server-queries-rows-that-arent-on-the-device): a load result plus `ids` and `cursor`. Outside the model's `query` rules, 403 |
-| `POST /force-sync` with `{ model, ids }` | reads up to `limits.forceSyncIds` (100) rows again from the database for the caller: a load result plus `missing` ([Force sync](/docs/guides/force-sync)) |
-| `GET /token` | `{ token, expiresAt }`, with `tokens` set |
+Pick one integration. Don't call `attach` on a server that already answers unrelated requests.
 
-Every request carries the `ClientDB-Protocol`, `ClientDB-Schema` and `ClientDB-Client-Id` headers (the client sets them), and every refusal is `{ type: "error", code, message }` with a status that matches the code ([Errors and close codes](/docs/reference/protocol#headers-errors-and-close-codes)).
+| Integration | What to mount |
+| --- | --- |
+| Dedicated `node:http` or `node:https` | `sync.attach(server)` handles HTTP and upgrades; unrelated HTTP paths get 404. |
+| Express or Connect | Mount `app.use(sync.middleware)` before body parsers, then call `sync.attachWebSocket(server)` on the server returned by `app.listen(...)`. Other paths pass to `next`. |
+| Fastify | `await app.register(sync.fastify)` installs routes, parsing, upgrades and a close hook. |
+| Hono or another Fetch router | Forward the raw `Request` to `sync.fetch(request)` on your sync routes. Attach WebSockets separately on a Node upgrade server. |
+| Custom Node router | `await sync.handleRequest(req, res)` and `sync.handleUpgrade(req, socket, head)` return booleans. Handle the request elsewhere only when the result is `false`. |
 
-A request without a session gets 401 (unless `anonymous`); one the session may not make, 403 `NotAllowed`. On the client, a 401 or 403 surfaces as a `SyncRequestError` whose `unauthorized` is true, and `NotAllowed` as its subclass `NotAllowedError`.
+When shutting down, stop accepting requests, `await sync.close()` to close sockets and stop the engine loop it started, then `await engine.close()` to release the engine's pool. Close your HTTP listener and any pool you supplied yourself.
 
-## The client
+## Keep HTTP serverless and host live updates elsewhere
 
-HTTP sync is the client's default; there's nothing to turn on.
+The app can issue a short-lived credential for a separate live host. Both processes need the same database, schema, permissions and private signing secret. Configure a random secret of at least 32 characters on the servers only.
 
-```ts title="src/sync/db.ts"
-"use client";
-import { createDatabaseClient, indexedDb } from "@clientdb/client";
-import { schema } from "./schema";
+On the HTTP host, supply both `session` and `tokens`. This enables `GET /api/sync/token`:
 
-export const db = createDatabaseClient({
-  schema,
-  storage: indexedDb(), // url defaults to "/api/sync", resolved against the page
-});
-```
+```ts
+import { createFetchHandler, type SessionFn } from "@clientdb/server";
+import { engine } from "@/sync/engine";
 
-| Option | Default | Meaning |
-|---|---|---|
-| `url` | `"/api/sync"` | the sync endpoint; relative URLs resolve against the page, absolute ones are used as is |
-| `live` | `false` | `true` adds a [WebSocket](/docs/transports/websocket) for instant updates; `{ url }` puts it on another host |
-| `network` | on | `false`: a local database with no server (tests, previews) |
-| `readOnly` | `false` | a client without write methods |
-| `load` | | `"lazy"`: treat every model as lazy, for a client that loads only what it reads |
-| `syncOnLoad` | `true` | pull right after start |
-| `syncOnFocus` | `!live` | pull when the window regains focus, becomes visible or comes back online |
-| `syncIntervalMs` | `30_000` without `live` | pull every N ms while the tab is visible (hidden tabs catch up on focus); `false` turns it off |
-| `pushOnWrite` | `true` | sync right after local writes |
-| `token` | | `() => token`, sent as `Authorization: Bearer …`, for other origins and native apps. Same-origin cookies need nothing |
-| `reconnect` | 250 ms to 10 s | `{ minDelayMs, maxDelayMs }`: backoff between retries |
-| `onError` | | network and storage errors; the client keeps retrying |
-| `onReloadRequired` | asks `confirm(…)`, then reloads | `({ reload }) => void`: called once when a deploy changed a model this client uses. Writes throw from then on; show your own prompt and call `reload()`. See [Deploys and open tabs](/docs/server/migrations#deploys-and-open-tabs) |
-
-### Syncing on demand
-
-```tsx title="src/app/projects/AddTodo.tsx"
-"use client";
-import { db } from "@/sync/db";
-import { addTodo } from "./actions"; // a server action that writes with Prisma
-
-export function AddTodo({ projectId }: { projectId: string }) {
-  return (
-    <button
-      onClick={async () => {
-        await db.$action(() => {
-          return addTodo(projectId, db.$viewerId!, "Write the launch post");
-        });
-        // the todo the server action wrote is on this device now
-      }}
-    >
-      Add
-    </button>
-  );
+export function makeAppHandler(session: SessionFn<Request>, secret: string) {
+  return createFetchHandler(engine, {
+    session,
+    tokens: { secret, ttlSeconds: 300 },
+  });
 }
 ```
 
-- `db.$sync()` sends unsent writes and resolves once this device has everything the server committed before the call: it waits for a pull that started after the call (with a live socket, a barrier on the socket instead). Calls made meanwhile share one pull; other tabs ask the tab that holds the connection.
-- `db.$action(fn)` runs your server action (or tRPC mutation, or fetch), then does the same, so what it wrote is on this device when the promise resolves. It resolves to `fn`'s result. See [Server logic with `$action`](/docs/client/mutations#server-logic-with-action).
-
-## Status and lifecycle
+On the long-running Node host, configure `tokens` with the same secret. This process doesn't need the app's session cookie:
 
 ```ts
-import { db } from "@/sync/db";
+import { createServer } from "node:http";
+import { createSyncServer } from "@clientdb/server";
+import { engine } from "@/sync/engine";
 
-db.$status; // "idle" | "loading" | "bootstrapping" | "connecting" | "online" | "offline" | "outdated" | "closed"
-await db.$ready(); // eager models usable, from storage or the network; starts the client
-db.$role; // "leader" | "follower": which tab holds the connection
-db.$version; // "current" | "updateAvailable" | "reloadRequired": this bundle's schema against the server's
-await db.$close();
+export function startLiveServer(secret: string) {
+  const server = createServer();
+  const sync = createSyncServer(engine, {
+    tokens: { secret },
+    cors: { origin: "https://checklist.example.com" },
+  });
+  sync.attach(server);
+  server.listen(3001);
+  return { server, sync };
+}
 ```
 
-`"outdated"` means the server runs another protocol, or a schema in which a model this client uses changed (`$version` is `"reloadRequired"`): reload the app. `$ready()` rejects then, and when the server refuses the session. A newer server that only added models leaves the client syncing, with `$version` `"updateAvailable"`.
+Point `live.url` at the second host's **base**, not the socket path. With cookie authentication on the app host, this is the entire client configuration:
 
-## Performance
+```ts
+import { createDatabaseClient } from "@clientdb/client";
+import { schema } from "@/sync/schema";
 
-Through the fetch handler (the same code the Next.js route uses), without network latency:
+export const db = createDatabaseClient({
+  schema,
+  url: "/api/sync",
+  live: { url: "https://live.example.com/api/sync" },
+});
+```
 
-| Metric | Result |
-|---|---|
-| One transaction through `engine.push` incl. inline sequencing, p50 / p99 | 2.27–2.47 / 4.3–9.5 ms |
-| Pull with nothing new, p50 / p99 | 1.16–1.35 / 2.98–3.66 ms |
-| Transaction + pull in one `/pull` request, p50 / p99 | 3.65–3.92 / 5.5–11.7 ms |
-| Pull after 1,000 changes (compacted, streamed), median of five | 11.5–12.8 ms, 215 KB |
-| Throughput, 8 concurrent serverless instances | 1,030–1,100 tx/s |
+The client obtains and renews the token through the app's HTTP route. The token carries the verified viewer, tenant, claims and session limits. A valid sync token can authenticate ordinary requests. The `/token` route uses the app session to issue a new token; it doesn't exchange a sync token for a new one.
 
-## Mixing modes
+For a custom transport, `await mintSyncToken(session, { secret, ttlSeconds? })` returns `{ token, expiresAt }` with expiry in epoch milliseconds. `await verifySyncToken(token, secret)` returns `{ session, expiresAt }` or `null`. The audience is `clientdb-sync`.
 
-Both modes share the same log. A WebSocket server for live clients and serverless route handlers can run side by side, and `db.$sync()` works with `live: true` too.
+## Handler options
+
+`FetchHandlerOptions` and `SyncServerOptions` share these options. Supply `session`, `tokens`, or both.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `session(request)` | None | Resolve [identity and limits](/docs/server/auth). Receives a Fetch `Request` or Node `AuthRequest`. |
+| `tokens` | Off | `{ secret, ttlSeconds? }`; lifetime defaults to 300 seconds. |
+| `anonymous`, `readOnly` | Both `false` | Allow public reads when signed out, or prohibit all writes on this route. |
+| `inlineSequencing` | `true` | Process captured changes during requests. Disable only with a running background engine. |
+| `bodyLimit` | 16 MiB | Maximum bytes per request body or socket message. Keep proxy and framework limits consistent. |
+| `downloadIdleTimeoutMs` | `60000` | End a stream if the consumer stops taking chunks. |
+| `cors` | Off | `{ origin, credentials? }`. An origin string, list, predicate or `"*"`. Credentials default to `false`; `"*"` with credentials throws. |
+| `onError(error, request)` | `console.error` | Server and stream failures, not ordinary refusals. Fetch passes a `Request`; Node exposes `method` and `url`. Redact credentials before logging. |
+
+Node adds `basePath` (default `"/api/sync"`) and `start` (default `true`). Pass `start: false` when managing `engine.start()` and `engine.stop()` yourself.
+
+For cross-origin HTTP, route `OPTIONS` to the handler and allow the exact app origin. Cookies also require credentialed requests. The Node server checks cross-origin upgrades against `cors`; without it, a different origin needs a verified **sync token**, not just a cookie or provider JWT. See the [protocol](/docs/reference/protocol) for request formats and [operations](/docs/server/postgres) for proxy and connection requirements.

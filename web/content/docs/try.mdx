@@ -1,0 +1,74 @@
+---
+navTitle: "Try two clients"
+title: "Quickstart: sync two clients"
+description: "Check off a task while one client is offline. Watch the other client catch up when you reconnect."
+---
+
+You'll run two clients in one Node process. Each has its own copy of the same checklist. The clients use the real query and write APIs; an in-memory test server stands in for Postgres and the network. You don't need a database, account or framework.
+
+## Install the packages
+
+Use Node.js 22 or later. In an empty directory, run:
+
+```bash
+npm init -y
+npm install @clientdb/client@0.9.2 @clientdb/schema@0.9.2
+npm install -D tsx
+```
+
+## Make one change offline
+
+Save this as `checklist.mts`. Both clients start with one open task. Keep a reference to each client's open list so you can inspect it again after the edit.
+
+```ts title="checklist.mts"
+import { createTestClient } from "@clientdb/client/testing";
+import { createSchema, model, t } from "@clientdb/schema";
+
+const todo = model({
+  title: t.string(),
+  done: t.boolean(),
+}, { load: "eager" });
+const schema = createSchema({ todo });
+
+const laptop = createTestClient(schema, {
+  seed: {
+    todo: [{ id: "review", title: "Review the release notes", done: false }],
+  },
+});
+const phone = createTestClient(schema, { server: laptop.server });
+
+const onLaptop = laptop.db.todo.where({ done: false });
+const onPhone = phone.db.todo.where({ done: false });
+console.log("Before:", onLaptop.count, onPhone.count);
+
+laptop.setOnline(false);
+const edit = onLaptop.first!.update({ done: true });
+laptop.db.$flush();
+console.log("Offline:", onLaptop.count, onPhone.count);
+
+laptop.setOnline(true);
+await edit.confirmed;
+console.log("Reconnected:", onLaptop.count, onPhone.count);
+```
+
+## Compare the two lists
+
+```bash
+npx tsx checklist.mts
+```
+
+The first number is the laptop's open count. The second is the phone's.
+
+```text
+Before: 1 1
+Offline: 0 1
+Reconnected: 0 0
+```
+
+The laptop stopped counting the task as soon as `update` changed `done`. The phone still counted it until it received the edit. Neither client ran a second `where` call: each list reflects the rows on that device now.
+
+Try commenting out `laptop.setOnline(true)`. The laptop still reports zero open tasks. The final line can't print because the server hasn't acknowledged the write.
+
+## Connect a real database
+
+The test server shares data in memory. It doesn't enforce your application's permissions or store anything after the process exits. [Run the Next.js project](/docs/quick-start) to try the same edit with two signed-in users, Postgres and a browser reload. Or [follow an edit through sync](/docs/how-it-works) to see where the server can reject it.

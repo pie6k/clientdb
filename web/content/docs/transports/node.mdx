@@ -1,185 +1,90 @@
 ---
-title: "Node.js servers: node:http, Express, Fastify and Hono"
-navTitle: "Node.js servers"
-description: "Run the sync endpoints and the realtime WebSocket on a plain Node.js server: node:http, Express, Fastify or Hono, with CORS, body limits and graceful shutdown."
+navTitle: "Node.js frameworks"
+title: "Mount sync on a Node.js server"
+description: "Serve sync requests from Node HTTP, Express, Fastify or Hono, with optional WebSocket upgrades."
 ---
 
-On a long-running Node.js server, `createSyncServer` serves the same HTTP endpoints as the [Next.js handler](/docs/transports/http) (`/bootstrap`, `/pull`, `/partial`, `/revalidate`, `/query`, `/force-sync`, `/schema`, and `/token` with `tokens`) plus the [WebSocket](/docs/transports/websocket) at `/live`, all under one base path (`/api/sync` by default, which is where clients look unless you set their `url`). It also starts the engine's background sequencer, which live clients need.
+Use `createSyncServer` when a Node process can stay up between requests. It serves HTTP endpoints and accepts live connections. For a request-only deployment, use the [Fetch handler](/docs/transports/http) instead.
 
-Every example below uses the same engine module and auth:
+## Create one server per process
 
-```ts title="src/sync/engine.ts"
-import { createEngine } from "@clientdb/server";
-import { permissions } from "./permissions";
+Start with your [engine](/docs/server/engine). Supply a `getSession` helper that verifies credentials from the incoming headers and returns a user ID or `null`. WebSocket upgrades don't run through normal Express or Fastify middleware.
 
-export const engine = createEngine({ permissions });
-```
-
-The `session` callback reads who is signed in from the request headers, so it works on HTTP requests and on WebSocket upgrades alike. Express and Fastify middleware doesn't run for upgrades, so don't rely on what it adds to the request (`req.user`, `req.session`).
-
-## node:http
-
-```ts title="src/server.ts"
-import { createServer } from "node:http";
+```ts title="src/sync/server.ts"
 import { createSyncServer } from "@clientdb/server";
-import { getSession } from "./auth"; // your auth library
-import { engine } from "./sync/engine";
+import { getSession } from "@/auth";
+import { engine } from "@/sync/engine";
 
-const syncServer = createSyncServer(engine, {
+export const sync = createSyncServer(engine, {
   session: async (request) => {
-    const session = await getSession(request.headers);
-    return session ? { viewer: session.userId } : null; // the id of the signed-in user's row, or null
+    const signedIn = await getSession(request);
+    return signedIn ? { viewer: signedIn.userId } : null;
   },
 });
-
-const server = createServer((request, response) => {
-  if (request.url === "/health") {
-    response.end("ok");
-    return;
-  }
-  syncServer.middleware(request, response); // /api/sync/…, and 404 for anything else
-});
-syncServer.attachWebSocket(server); // WS /api/sync/live
-
-server.listen(4000);
 ```
 
-When the server does nothing else, `syncServer.attach(server)` does both lines at once.
+Pick **one** of the following ways to mount `sync`. The default path is `/api/sync`. If you change `basePath`, set the corresponding client `url` and adjust the framework's route.
+
+## Node HTTP
+
+Use `attach` on a dedicated server. It returns a 404 outside the sync route. For an existing router use `handleRequest` and `handleUpgrade` to check whether clientdb handled each event.
+
+```ts
+import { createServer } from "node:http";
+import { sync } from "@/sync/server";
+
+const server = createServer();
+sync.attach(server);
+server.listen(3000);
+```
 
 ## Express
 
-```ts title="src/server.ts"
-import express from "express";
-import { createSyncServer } from "@clientdb/server";
-import { getSession } from "./auth"; // your auth library
-import { engine } from "./sync/engine";
+Mount the middleware before any body parser. Attach upgrades to the HTTP server returned by `listen`, not to the Express app.
 
-const syncServer = createSyncServer(engine, {
-  session: async (request) => {
-    const session = await getSession(request.headers);
-    return session ? { viewer: session.userId } : null;
-  },
-});
+```ts
+import express from "express";
+import { sync } from "@/sync/server";
 
 const app = express();
-app.use(syncServer.middleware); // before express.json(): clientdb reads the body itself
+app.use(sync.middleware);
 app.use(express.json());
-// …your routes
-
-const server = app.listen(4000);
-syncServer.attachWebSocket(server);
+const server = app.listen(3000);
+sync.attachWebSocket(server);
 ```
-
-The middleware answers requests under the base path and calls `next()` for everything else. Mounted as `app.use("/api/sync", syncServer.middleware)` it works the same. It also works with Connect and anything else that passes `(request, response, next)`. A body parser that runs first is fine too, but its own size limit (100 KB for `express.json()`) then applies.
 
 ## Fastify
 
-```ts title="src/server.ts"
-import Fastify from "fastify";
-import { createSyncServer } from "@clientdb/server";
-import { getSession } from "./auth"; // your auth library
-import { engine } from "./sync/engine";
+The plugin registers the HTTP routes, body handling and upgrades and calls `sync.close()` when the app closes.
 
-const syncServer = createSyncServer(engine, {
-  session: async (request) => {
-    const session = await getSession(request.headers);
-    return session ? { viewer: session.userId } : null;
-  },
-});
+```ts
+import Fastify from "fastify";
+import { sync } from "@/sync/server";
 
 const app = Fastify();
-await app.register(syncServer.fastify); // /api/sync/*, WS /api/sync/live, closes with the app
-
-await app.listen({ port: 4000 });
+await app.register(sync.fastify);
+await app.listen({ port: 3000 });
 ```
 
-The plugin reads request bodies itself, but only in its own scope: the rest of your app keeps Fastify's parsers. Set the path with `basePath`, not with the `prefix` option of `register`.
+## Hono on Node
 
-## Hono
+Pass the raw Fetch request to `sync.fetch`. In this path there's no Node request on `request.raw`; authenticate using the headers.
 
-On Node, Hono runs through the fetch handler; the WebSocket goes on the server `serve()` returns.
-
-```ts title="src/server.ts"
+```ts
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
-import { createSyncServer } from "@clientdb/server";
-import { getSession } from "./auth"; // your auth library
-import { engine } from "./sync/engine";
-
-const syncServer = createSyncServer(engine, {
-  session: async (request) => {
-    const session = await getSession(request.headers);
-    return session ? { viewer: session.userId } : null;
-  },
-});
+import { sync } from "@/sync/server";
 
 const app = new Hono();
 app.all("/api/sync/*", (context) => {
-  return syncServer.fetch(context.req.raw);
+  return sync.fetch(context.req.raw);
 });
-
-const server = serve({ fetch: app.fetch, port: 4000 });
-syncServer.attachWebSocket(server);
+const server = serve({ fetch: app.fetch, port: 3000 });
+sync.attachWebSocket(server);
 ```
 
-`syncServer.fetch` is the same fetch-standard handler as `createFetchHandler`, so it also fits Bun and other fetch-style servers.
+## Stop accepting connections
 
-## Options
+Stop the listener, await `sync.close()` to close sockets and stop the background engine it started, then `await engine.close()` when nothing else uses the engine. End a separately supplied Postgres pool yourself. With `start: false`, you own the engine's start and stop calls.
 
-`createSyncServer` takes the [handler options](/docs/transports/http#options) (`session`, `anonymous`, `readOnly`, `tokens`, `inlineSequencing`) and:
-
-| Option | Default | Meaning |
-|---|---|---|
-| `basePath` | `"/api/sync"` | where the endpoints and `/live` are served; the same as the client's default `url` |
-| `cors` | off | `{ origin, credentials? }`: let browser pages on other origins call the endpoints |
-| `bodyLimit` | 16 MiB | largest request body and WebSocket message; bigger ones get 413 |
-| `start` | `true` | start the engine's sequencer now and stop it in `close()`; `false` if you do both yourself |
-| `onError` | `console.error` | `(error, { method, url }) => void`: failed requests and streams, as on the [handler](/docs/transports/http#options), and failed WebSocket upgrades, live connections and session checks |
-
-`cors`, `bodyLimit`, `onError` and `downloadIdleTimeoutMs` work the same on `createFetchHandler` and the Next.js handler.
-
-## Clients on another origin
-
-When the app's pages are served from another origin than the sync server, allow that origin:
-
-```ts title="src/server.ts"
-import { createSyncServer, verifyJwt } from "@clientdb/server";
-import { engine } from "./sync/engine";
-
-const syncServer = createSyncServer(engine, {
-  session: verifyJwt({ jwks: "https://auth.example.com/.well-known/jwks.json", audience: "https://app.example.com" }), // reads the bearer token
-  cors: { origin: ["https://app.example.com"] },
-});
-```
-
-```ts title="src/sync/db.ts"
-import { createDatabaseClient, indexedDb } from "@clientdb/client";
-import { getToken } from "@/lib/auth-client"; // your auth library
-import { schema } from "./schema";
-
-export const db = createDatabaseClient({
-  schema,
-  url: "https://api.example.com/api/sync",
-  live: true,
-  token: () => {
-    return getToken();
-  },
-  storage: indexedDb(),
-});
-```
-
-`origin` takes one origin, a list, `"*"` or a function of the `Origin` header. Add `credentials: true` only if cross-origin requests carry cookies (it needs explicit origins). With `cors` set, WebSockets opened by pages on origins it doesn't allow are refused as well. Without it, a page on another origin may open the WebSocket only with a [sync token](/docs/transports/websocket#live-updates-on-another-host), never on the viewer's cookies: browsers attach cookies to WebSockets any site opens.
-
-## Graceful shutdown
-
-```ts
-process.on("SIGTERM", async () => {
-  await syncServer.close(); // closes live sockets; clients reconnect to another instance
-  server.close();
-  await engine.close();
-});
-```
-
-`close()` closes every WebSocket with code 1001, refuses new ones, and stops the sequencer it started. With Fastify, `await app.close()` does this for you.
-
-When `session` or the engine throws, the request answers 500 and the error is logged; the process keeps running.
+By default the client uses HTTP even when the server supports sockets. [Enable live updates](/docs/transports/websocket) when a second viewer needs to see changes as they happen.

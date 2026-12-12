@@ -1,70 +1,66 @@
-# Benchmarks
+# Running the clientdb benchmarks
 
-| Command | What it measures |
-|---|---|
-| `yarn bench` | The client: ingest, creates, queries, memory per row (`RESULTS.md`). |
-| `CLIENTDB_TEST_PG=… yarn bench:server` | One engine process in-process: bootstrap, write latency, throughput, access changes. |
-| `CLIENTDB_TEST_PG=… yarn bench:prisma` | Engine-owned tables vs Prisma-managed tables. |
-| `CLIENTDB_TEST_PG=… yarn bench:scale` | A Linear-shaped workload with every role in its own processes (below). |
+Pick the measurement you want to explain. If Alice's todo changes locally but Bob waits to see it, `bench:server` and `bench:scale` cover delivery. The client-only `bench` script can't measure that wait.
 
-Results of all of them are summarized on the docs' benchmarks page (`web/content/docs/reference/benchmarks.mdx`).
+Run commands from the repository root with Node 22+ and the Yarn version in `package.json`.
 
-## `bench:scale`
+```sh
+yarn install --immutable
+NS=10000,50000 yarn bench
+```
 
-An issue tracker: users, teams, team members, issues and comments, in Prisma-managed tables (`scale/schema.prisma`)
-with clientdb's capture triggers. Read access follows membership (`scale/app.ts`): a viewer reads the teams it is a
-member of (a `defineRule`), their members, issues and comments. Every user belongs to two teams.
+`yarn bench` enables Node's garbage collector and warms up both signals and MobX. It measures bulk ingest, optimistic creation, heap growth after ingest, entity hydration, indexed queries, repeated updates and observer work. Use positive multiples of 100 for `NS`: the count check assumes equal groups. The create loop caps at 20,000 even for larger datasets. The script reads `baseline/legacy-core.results.ndjson` to format its table; see the [baseline notes](./baseline/) before comparing columns.
 
-Processes, all on this machine:
+## Prepare an isolated database
 
-- **Postgres** (whatever `CLIENTDB_TEST_PG` points to). Each run gets a fresh database cloned from a template
-  that is seeded once per dataset (and adopted by `engine.migrate()`), so runs start from the same state.
-- **Sync servers** (`scale/server.ts`, `INSTANCES` of them): `createEngine` + `createSyncServer` behind a Node HTTP
-  server, with `engine.start()` (background sequencing, WebSockets).
-- **Writers** (`scale/writer.ts`, `WRITERS`, default 2): the app's own writes through Prisma Client at an open-loop
-  target rate. The mix: 55% issue updates, 30% new comments, 10% new issues, 5% an issue update and a comment in one
-  transaction. clientdb sees them only through the capture triggers. Each write carries a key and its commit time.
-- **Simulated clients** (`scale/clients.ts`, up to 2,500 per process): speak the wire protocol without a replica.
-  `ws` clients bootstrap lazily (position and groups) and then stay on a WebSocket; `poll` clients pull over HTTP
-  every `POLL_MS`; `bootstrap` clients each run one full NDJSON bootstrap at once.
-- **Real clients** (`scale/fullClients.ts`, suite `full`): `createDatabaseClient` with a full in-memory replica,
-  to check that the simulated clients measure what an app sees.
+Use a disposable Postgres **cluster**, not just a spare database on a shared server. These scripts create and drop databases, sometimes forcibly. Scale can reset statement statistics across the cluster. The trigger suite issues checkpoints. Use a direct URL with `CREATEDB` and access to the new databases. Clear any unrelated `DIRECT_URL`: `engine.migrate()` can otherwise run against that database instead of the temporary one.
 
-What is measured where:
+```sh
+unset DIRECT_URL
+export CLIENTDB_TEST_PG='postgresql://localhost:5432/postgres'
+yarn workspace @clientdb/prisma generate
+```
 
-- **Write latency**: in the writer, around the Prisma call (includes the trigger's work).
-- **Commit → visible**: from the writer's commit (wall clock, relayed to the client processes) to the client
-  receiving the packet with the key (simulated clients) or to the value being readable from the model (real
-  clients). Every client that may read the row is expected to get it; **missed** counts those that didn't
-  within 3 s after the step.
-- **CPU**: from `/proc`, per role, in percent of one core (Postgres: all its processes, including exited
-  backends). **Machine** is all cores.
-- **Server memory, event loop, pool**: reported by each server process (`GET /bench/metrics`), peak per step.
-- **Database**: commits/s, tuples written/s, cache hit ratio (`pg_stat_database`) and the top statements
-  (`pg_stat_statements`, when installed), per step, in the results JSON.
+Replace the URL with your local test connection. Generation prepares both `bench:prisma` and `bench:scale`. For `bench:triggers` and `bench:scale`, use Linux with local Postgres visible under `/proc`. Run one benchmark at a time. Other Postgres processes can distort CPU and write-ahead log measurements.
 
-Suites (`SUITES`, default all):
+## Choose a workload
 
-| Suite | Sweep | Fixed |
-|---|---|---|
-| `rate` | `RATES` writes/s (50 … 3,000), stops at saturation | `BASE_CLIENTS` WebSocket clients (1,000) |
-| `clients` | `CLIENTS` WebSocket clients (100 … 10,000) | `RATE` writes/s (300) |
-| `poll` | `POLL_CLIENTS` HTTP polling clients (100 … 5,000) | `RATE`, `POLL_MS` (5,000) |
-| `bootstrap` | `STORMS` clients bootstrapping at once (1 … 1,000) | `RATE` |
-| `full` | — | `BASE_CLIENTS` simulated + `FULL_CLIENTS` (20) real clients |
+| Command | Measurement and controls |
+| --- | --- |
+| `yarn bench:server` | Seeding, role-specific downloads, updates, throughput, reconnect, visibility changes, local HTTP snapshots and inline sync. Set `VISIBLE` and `HIDDEN`. Keep at least 1,000 visible rows for the indexed write loops. `commitToClientMs` starts **before** mutation, so it includes the write. |
+| `yarn bench:access` | Median time from a role change to newly readable rows arriving or disappearing, plus hiding one row. Use `VISIBLE`, `HIDDEN` and `RUNS`; keep `RUNS` at most `VISIBLE`. |
+| `yarn bench:serverless` | `PUSHES` shared across `INSTANCES` in one process and pool, then the median of five pulls after 1,000 changes each. No hosted function startup. |
+| `yarn bench:prisma` | Compare native and mapped storage with `UPLOADS` row pairs. Measures load, confirmed updates and creates, plus direct Prisma transactions under capture. Seeding methods differ, so seed times don't isolate trigger overhead. |
+| `yarn bench:lazy` | Pull payload bytes for unrelated edits, edits to held rows and idle pulls as the local dataset grows. Keep `WRITES` below `CUSTOMERS`. Compare `INTEREST=0` with the default; this strips interest fields, not permissions. |
+| `yarn bench:reads` | Setup and warmed in-process relation loads, full per-viewer downloads and lookups by ID. Vary `USERS`, `DEVICES` and `RUNS`. No HTTP or inline drain. |
+| `yarn bench:triggers` | Compare `MODES=none,capture,engine` for single and concurrent upserts and bulk writes. Check latency, throughput, time to drain, WAL and CPU. Tune `SINGLE`, `CONCURRENCY`, `SECONDS` and `BULK`; keep `BULK` at most `DEVICES`. Requires `CHECKPOINT`; optional `WALINSPECT=1` needs `pg_walinspect`. |
 
-Datasets (`DATASET`): `100k` (10,000 users, 200 teams; 130k rows, ~1,400 rows per viewer), `1m` and `10m` (the
-same users and active teams, with 1,800 and 19,800 more teams nobody reads: bigger tables, same rows per viewer),
-`wide` (20 teams of 5,000 issues; ~24,000 rows per viewer), or a JSON `Dataset`. `RESEED=1` seeds the template
-again (and reports the adoption time).
+For a CPU profile of repeated revalidation after granting access, run `node --import tsx bench/_reval.ts`. It warms up five times, profiles ten calls and writes `prof-reval.cpuprofile` in the working directory.
 
-Other knobs: `WARMUP_S`, `MEASURE_S` (5 and 20 s per step), `INSTANCES`, `POOL_MAX`, `SNAPSHOTS=1` (in-memory
-bootstrap snapshot store), `PROFILE=1` (`--cpu-prof` of each server; summarize with
-`node --import tsx bench/scale/profile.ts <file>.cpuprofile`), `KEEP_DB=1`, `LABEL`.
+## Scale up one variable at a time
 
-Each run writes `bench/results/scale/<time>-<label>-<dataset>.json` with every step's numbers and the hardware and
-Postgres settings.
+`yarn bench:scale` runs all five suites unless you set `SUITES`. Start small. The runner forks local processes for Node servers, Prisma writers and clients. Check open-file limits, available ports, disk space for template copies and connection limits before increasing concurrency. Leave `PORT` unset for multiple servers.
 
-Limits of the setup: one machine, loopback network (no latency, no bandwidth limit), clients that share the CPU
-with the server and Postgres, and simulated clients that don't apply rows. Treat the numbers as the cost of the
-engine and the database on this hardware, not as what users on the internet would see.
+```sh
+SUITES=rate BASE_CLIENTS=100 RATES=10,30,60 LABEL=smoke yarn bench:scale
+SUITES=clients,poll RATE=30 CLIENTS=100,500 POLL_CLIENTS=100,500 POLL_MS=5000 yarn bench:scale
+SUITES=bootstrap,full RATE=30 STORMS=1,10 BASE_CLIENTS=100 FULL_CLIENTS=5 yarn bench:scale
+```
+
+| Suite | What varies | What to inspect |
+| --- | --- | --- |
+| `rate` | `RATES` at `BASE_CLIENTS` simulated WebSockets | Target versus achieved writes/s, failures, skipped writes (`behind`) and delivery latency. Stops early on saturation. |
+| `clients` | Increasing `CLIENTS` at `RATE` writes/s | Connected sockets, deliveries/s, missed percentage, pool waits and event-loop delay. |
+| `poll` | Increasing `POLL_CLIENTS` at `RATE` | Request and delivery latency at `POLL_MS`. Pulls can combine edits; the runner doesn't count expected deliveries for polls. |
+| `bootstrap` | `STORMS` simultaneous first downloads under writes | `storms`: per-client latency, total completion time, failures, rows, bytes and peak server memory. |
+| `full` | `FULL_CLIENTS` real clients alongside `BASE_CLIENTS` simulations | `realVsSimulated` separates when a value is readable in memory from packet arrival in a second measurement window. |
+
+`commitToVisible` starts when the writer's Prisma call resolves. Simulated clients retain no rows. Only simulated sockets contribute expected delivery counts, so use `clients` or `rate` for that comparison. Check histogram counts before interpreting zeros. Group CPU is relative to one core; machine CPU is relative to the whole host.
+
+### Keep runs comparable
+
+- `DATASET=100k`, `1m` and `10m` grow total rows without expanding the active groups. `wide` expands each viewer's dataset and each write's audience. Each suite copies a retained `clientdb_scale_tpl_…` database. `RESEED=1` rebuilds it; use this after fixture changes. `KEEP_DB=1` keeps run copies too.
+- If `pg_stat_statements` is installed or can be created, ensure it's preloaded and the role can reset its counters. The runner tries to create it and resets counters before timed steps when available.
+- Hold `WARMUP_S`, `MEASURE_S`, `INSTANCES`, `POOL_MAX`, `WRITERS` and `WRITER_POOL` fixed across comparisons. Test `SNAPSHOTS=1` separately for process-local bootstrap caching. `PROFILE=1` records server CPU profiles; summarize them with `node --import tsx bench/scale/profile.ts bench/results/scale/profiles/smoke/*.cpuprofile` for `LABEL=smoke`.
+- Save stdout. The client and server overwrite `bench/results/client.json` and `bench/results/server.json`. Prisma and scale write timestamped JSON under `bench/results/` and `bench/results/scale/`. The other package scripts report to the terminal.
+- To compare a release and a branch, run matching workloads in separate checkouts with their own lockfiles and generated clients. Record the revision, command, machine, Node and Postgres settings. Repeat runs and report variation. These commands exercise workspace code, not an installed release.

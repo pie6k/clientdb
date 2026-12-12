@@ -1,0 +1,226 @@
+---
+navTitle: "Database client"
+title: "Client API"
+description: "Reference for createDatabaseClient, sync and storage options, session state, transactions, entity methods, undo, signals and MobX."
+---
+
+`@clientdb/client` builds a typed local database from your schema. Each synced model becomes a collection such as `db.todo`. Members starting with `$` operate on the client as a whole.
+
+```ts
+import { createDatabaseClient, indexedDb } from "@clientdb/client";
+import { schema } from "@/sync/schema";
+
+export const db = createDatabaseClient({
+  schema,
+  storage: indexedDb({ name: "project-checklists" }),
+});
+
+export type Database = typeof db;
+```
+
+For `get`, `where`, `orderBy`, `limit`, `query`, `preload` and result properties, see the [Query API](/docs/reference/queries). For errors and rejection codes, see [Errors](/docs/reference/errors).
+
+## createDatabaseClient(options)
+
+`createDatabaseClient<S, M = {}>(options)` infers `S` from `schema` and `M` from `models`. It returns synchronously, without opening storage or a connection. Browser model reads start the client automatically. Call `$ready()` explicitly for predictable startup, especially before writing or outside a browser.
+
+| Overload | Result |
+| --- | --- |
+| `readOnly` omitted or `false` | `ClientDb<S, M>`: `DatabaseApi<S, M>` plus model accessors |
+| `readOnly: true` | `ReadOnlyClientDb<S, M>`: omits creation, entity write methods, transactions and undo from the public types. Runtime writes throw. |
+
+`DatabaseClientOptions<S, M>` describes the options. Only `schema` is required. Use a literal for `readOnly` so TypeScript can select the overload. A writable client can still receive a read-only session.
+
+### Data and edits
+
+| Option | Type and default | Meaning |
+| --- | --- | --- |
+| `schema` | `S`, required | Shared schema. `serverOnly` models and relations to them are absent. Names starting with `$` are reserved. |
+| `models` | `M`, no custom classes | Constructors by model name, e.g. `{ todo: Todo }`. Must match any [Register declaration](/docs/client/models) for this schema. |
+| `reactivity` | `Reactivity`, `signals` | Tracking implementation. Use `mobxReactivity()` for MobX. |
+| `load` | `LoadMode`, `"schema"` | `"schema"` follows model settings, `"lazy"` starts with no rows, `"all"` downloads all readable models. Subject to the session maximum. |
+| `eviction` | `{ maxRows: number }`, off | Positive target for retained rows. Drops old unobserved loads, not eager rows. Incompatible with `"all"`. See [Loading](/docs/guides/load-modes). |
+| `readOnly` | `boolean`, `false` | Refuse local writes regardless of the session. Doesn't change server permissions. |
+| `autoSave` | `false` or `"microtask"`, `false` | Outside a transaction, leave assignments as drafts or schedule a save per edited row. |
+| `undoLimit` | `number`, `100` | Number of undo steps to retain. Use a positive integer; `0` falls back to the default. |
+| `clientId` | `string`, generated | Identifies the writer of a transaction. Use distinct IDs for independent clients. |
+| `environment` | `{ now(): number; newId(): string }` | Clock in milliseconds and ID source for deterministic tests. Defaults to the system clock and generated IDs. |
+
+### Network and scheduling
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `url` | `"/api/sync"` | HTTP base URL. Relative URLs resolve against `location.href`; supply an absolute URL without a page location. |
+| `token` | None | Function returning a string, `null` or `undefined`, synchronously or by promise. A token supplies bearer authentication. Same-origin requests can use the app's session cookie. |
+| `live` | `false` | `true` adds WebSocket updates at the sync base plus `/live`. `{ url }` sets a separate base and uses a short-lived token from the HTTP base plus `/token`. See [Authentication](/docs/server/auth). |
+| `syncOnLoad` | `true` | Pull on HTTP startup. `false` can skip a pull after restoring a usable snapshot; it doesn't skip a required initial download. |
+| `syncOnFocus` | `!live` | Pull on focus, return to visibility or an online event. |
+| `syncIntervalMs` | `30000` for HTTP, `false` with `live` | Interval in milliseconds while visible. `false` disables the timer. |
+| `pushOnWrite` | `true` | With HTTP, schedule sync after a write. If disabled, writes wait for another sync trigger. |
+| `reconnect` | `{ minDelayMs: 250, maxDelayMs: 10000 }` | Retry delay doubles up to the maximum, with random variation. Both properties optional. |
+| `fetch`, `WebSocket` | Platform globals | Override the fetch function or WebSocket constructor. |
+| `focusTarget` | `window` when available | `EventTarget` for focus, visibility and online events. |
+| `network` | Built-in sync | Set to `false` for a local-only client. No automatic storage lifecycle or server confirmations. Use [loopback](/docs/guides/testing) to test confirmation. |
+
+### Storage and tabs
+
+`storage?: StorageFactory` defaults to memory only. Pass `indexedDb(options?)` for [offline use](/docs/storage). The factory receives the schema and `StorageOptions` (`load` and an optional error reporter) and returns `ClientStorage`.
+
+| `indexedDb` option | Default | Purpose |
+| --- | --- | --- |
+| `name?: string` | `"clientdb"` | IndexedDB database name. Use different names for independent datasets. |
+| `indexedDB?: IDBFactory` | `globalThis.indexedDB` | Substitute an IndexedDB implementation in tests. |
+| `timeoutMs?: number` | `10000` | Deadline for opening, reading or writing. A failed load can reset the database; a failed write allows reopening on a later operation. |
+
+`multiTab?: boolean` or `MultiTabOptions` defaults on with storage. Explicitly enabling it without storage throws for a networked client. Coordination requires both Web Locks and `BroadcastChannel`; otherwise clients run as single tabs.
+
+`MultiTabOptions` accepts `name` (channel and lock name derived from storage by default), `locks: TabLocks` and `BroadcastChannel` (constructor). Each is optional. `createMemoryLocks(): TabLocks` serializes requests in one process for tests. Share one instance between simulated tabs.
+
+### Callbacks
+
+| Option | Called when |
+| --- | --- |
+| `onError(error: Error): void` | The driver reports a network, startup or storage problem. Handle failures of explicitly awaited operations at the call site too. |
+| `onTransactionError(rejection: TransactionRejection): void` | A queued transaction is refused and its optimistic effects have been removed. Also see `$onTransactionError`. |
+| `onReloadRequired({ reload }): void` | Compatibility changes to `"reloadRequired"`. Call `reload()` to reload the page. Default: ask for confirmation in browsers that support it; otherwise no prompt. |
+
+## Startup and sync
+
+| Member | Behavior |
+| --- | --- |
+| `$ready(): Promise<void>` | Starts once. Resolves from a usable snapshot or initial download. Safe to repeat. Stays pending during temporary outages without a snapshot. Doesn't wait for lazy reads. |
+| `$sync(): Promise<void>` | Starts sync, sends pending work and waits for a pull started after the call, or a synchronization point on the live socket. Waits for loads and rechecks in progress to settle. Followers ask the leader. |
+| `$flush(): void` | Hands queued transactions to the transport now instead of at the next microtask. Doesn't wait for network or disk. |
+| `$goOffline(): void` | Pauses reconnect attempts and closes the live socket. Doesn't block arbitrary HTTP requests. For deterministic delivery control use `setOnline()` in tests. |
+| `$reconnectNow(): void` | Resumes retries, resets retry delay and restarts the connection or HTTP sync. |
+| `$close(): Promise<void>` | Stops the running client and closes storage without wiping it. Create a new client to reopen. |
+| `$clear(): Promise<void>` | Stops current sync, clears local data and pending writes across coordinated tabs, then permits a fresh start on next use. Use at sign-out. |
+
+Calls to `$sync()` arriving during one pull share the next pull. A failed pull can reject the call even as the client schedules another attempt. A successful sync doesn't mean every transaction succeeded. Await a transaction's `confirmed` promise to check its outcome.
+
+In npm 0.9.2 a live connection that is still resolving its URL can open after `$goOffline()`. The [development branch](/docs/versions) cancels that connection attempt. For deterministic offline tests, [pause delivery on a test client](/docs/guides/testing).
+
+### Status and version
+
+| Property | Values |
+| --- | --- |
+| `$status: SyncStatus` | Reactive. `"idle"` before start, `"loading"` while restoring, `"bootstrapping"` during initial download, `"connecting"` while opening a socket, `"online"` after successful sync, `"offline"` after disconnection, `"outdated"` for incompatibility, `"closed"` after shutdown. |
+| `$version` | Reactive. Starts `"current"`. `"updateAvailable"` permits sync; `"reloadRequired"` stops it and blocks writes. |
+| `$role` | `"leader"` owns ongoing sync; `"follower"` relays via another tab. Single-tab clients are leaders. |
+| `$clientId: string` | This client's ID, not the viewer ID. |
+| `$pendingCount: number` | Sealed, unsettled transactions. Excludes drafts and previews. |
+| `$lastSyncId` | Last sync position as a string, initially `null`. Treat it as opaque. |
+| `$tokens: ReadonlySet<string>` | Access identifiers used to decide which rows belong on this device, not bearer credentials. |
+| `$schema: S`, `$reactivity: Reactivity` | The schema and tracking implementation used by this client. |
+
+`$role`, `$pendingCount`, `$lastSyncId` and `$tokens` are useful for inspection. Reading them alone doesn't subscribe an effect to changes.
+
+## Viewer and session
+
+`db.$viewerId` is the verified viewer's ID or `null` when anonymous or unknown. `db.$viewer` is the corresponding entity or `null`; the ID can be known before the row arrives. Both are reactive.
+
+`db.$session` exposes `ClientSession`. Read its properties inside the tracked function:
+
+- `readOnly: boolean` is true when the client or verified session forbids writes.
+- `claim(claim)` accepts a claim declared with `declareClaim` from `@clientdb/schema`. Boolean claims default to `false`, string and UUID claims to `null`, including before verification.
+
+These values help choose the UI. The server enforces [permissions](/docs/server/permissions).
+
+## Entity fields and methods
+
+`EntitiesOf<S>["Todo"]` describes a todo instance. It includes client-visible columns, relations, entity methods and any [registered class](/docs/client/models) behavior. `Insert<S, N>`, `Update<S, N>` and `ClientRow<S, N>` come from `@clientdb/schema`, where `N` is a model name.
+
+| Member | Return and side effects |
+| --- | --- |
+| `db.todo.create(data)` | Returns a new entity immediately. Accepts `Insert` including foreign keys. Completes defaults and the ID locally. For a handle, wrap in `$transaction`. |
+| `todo.$model` | Model name, here `"todo"`. |
+| `todo.set(data)` | Applies an `Update` to the draft and returns `this`. Assigning a writable field also drafts it. IDs and generated columns can't be edited. |
+| `todo.isDirty`, `todo.dirtyFields` | Whether the row has a draft and the drafted field names, excluding automatic update stamps. Not a measure of unconfirmed writes. |
+| `todo.save()` | `TransactionHandle` for the draft, or `null` without a draft. Changes equal to underlying values need no server operation. |
+| `todo.revert(): void` | Discards the unsaved draft. Doesn't undo earlier transactions. |
+| `todo.update(data)` | Applies an `Update` and saves the row, including existing drafts. Returns a `TransactionHandle`. |
+| `todo.toJSON()` | `ClientRow` of current column values, including drafts. No relations or custom methods. Restricted values can be `undefined`. |
+| `todo.isDeleted` | True when this instance no longer represents a visible row. A missing row isn't proof of a server deletion. |
+| `todo.isArchived` | True when directly archived or archived through a cascading parent. |
+| `todo.archive()`, `todo.unarchive()` | Return `TransactionHandle`. Require an archivable model. Unarchiving a child doesn't unarchive its parent. |
+| `todo.forceSync()` | `Promise<ForceSyncOutcome>` for this ID. See [row refresh](/docs/reference/queries). |
+
+### delete and loadSubtree
+
+`entity.delete()` or `entity.delete({ ensureUndoable: false })` returns `DeleteResult` immediately. `entity.delete({ ensureUndoable: true })` returns `Promise<DeleteResult>` and loads missing cascading descendants before removing rows. Awaiting the latter waits for the local delete, not confirmation.
+
+`DeleteResult` contains `handle`, `undoable` and `unloadedDescendants`. The last counts incomplete cascading child sets, not the exact number of rows on the server. Any missing set prevents a complete undo. `entity.loadSubtree(): Promise<void>` loads those sets ahead of time without deleting anything.
+
+`onDelete: "cascade"` removes children; `"setNull"` clears their foreign key; `"restrict"` can prevent deletion. Loaded references can cause a synchronous refusal; the server still checks the full operation.
+
+## Transactions and undo
+
+`db.$transaction(fn: () => void): TransactionHandle` collects synchronous writes, including field assignments, as one atomic transaction and one undo step. Nested calls join it. Throwing aborts local changes, including drafts edited in the callback. The callback's return value is ignored. Don't pass an async function.
+
+### TransactionHandle
+
+| Member | Meaning |
+| --- | --- |
+| `id: string` | Client transaction ID. Matches a rejection's `clientTransactionId`. |
+| `status` | `"pending"`, `"sent"`, `"confirmed"` or `"rejected"`. Inspect directly; not a reactive signal. |
+| `sent: Promise<void>` | Resolves on handoff or settlement. Doesn't prove receipt, persistence or acceptance. |
+| `confirmed: Promise<void>` | Resolves on acceptance, rejects with `TransactionError` on refusal. Can stay pending offline. Empty transactions settle immediately. |
+| `rejection` | `TransactionRejection` after refusal, otherwise `null`. |
+
+`db.$onTransactionError(listener): () => void` subscribes to all rejections and returns an unsubscribe function. It runs even if you also handle `confirmed`. Each rejection contains `clientTransactionId`, `code` and `message`.
+
+### $undo, $redo and $undoGroup
+
+`db.$canUndo` and `db.$canRedo` are reactive booleans. `$undo()` and `$redo()` return `null` if the respective history is empty, otherwise `UndoResult`:
+
+- `handle` is the transaction for the compensating changes.
+- `skipped` lists `{ model, id, field }` for changes the client couldn't safely reverse. `"*"` can indicate an unavailable row.
+
+`$undoGroup<T>(fn: () => T): T` returns the callback result and combines its synchronous transactions into one undo step. It doesn't make the transactions atomic. For examples see [Writes](/docs/client/mutations).
+
+### $action
+
+`db.$action<T>(fn, options?): Promise<T>` runs a callback returning `T` or `Promise<T>`, then waits for a sync started after it finishes. It resolves with the callback result. If `fn` throws or rejects, the action rejects with that error. If only sync fails, the client reports the error and returns the successful callback result.
+
+`ActionOptions.optimistic` is a synchronous callback receiving a writable client, even for a read-only client. Its changes preview the result locally before `fn` starts. They aren't sent, persisted or undoable. A failed callback removes the preview; successful sync replaces it with synced data. Don't start a preview inside a transaction.
+
+## Reactive values and MobX
+
+`db.$computed<T>(read, equals?): ReactiveComputed<T>` derives a value from synchronous reads. `get()` returns the value; `dispose()` releases built-in tracking. `equals(previous, next)` controls when the result is considered unchanged, defaulting to `Object.is` with signals.
+
+`db.$effect(fn: () => void): () => void` runs now and again when tracked data changes. Call the returned disposer to stop it. Reads after an `await` aren't tracked by the original call.
+
+```ts
+import { createDatabaseClient } from "@clientdb/client";
+import { mobxReactivity } from "@clientdb/mobx";
+import { schema } from "@/sync/schema";
+
+export const db = createDatabaseClient({ schema, reactivity: mobxReactivity() });
+
+export function watchOpen(projectId: string) {
+  return db.$effect(() => {
+    console.log(db.todo.where({ projectId, done: false }).count);
+  });
+}
+```
+
+`mobxReactivity(mobx?: MobxModule): Reactivity` uses the app's `mobx` package by default. With MobX, `effect` uses `autorun` and computed values follow MobX's observation lifetime; the computed wrapper's `dispose()` is a no-op. Dispose the observer. Standalone `computed` and `effect` come from `@clientdb/mobx` for MobX clients and `@clientdb/client` for signals. The `$` methods select the correct implementation automatically.
+
+`onUntrackedRead(hook): () => void` installs a development hook receiving `(model, property)` on untracked entity field or relation reads except `id`. It replaces the previous hook, including a React warning hook. Call the disposer to remove it.
+
+## Custom transport and storage
+
+`transport: { send(transactions): void }` replaces the built-in sync driver. `transactions` is a readonly array of `WireTransaction` objects. Your integration must deliver replies, manage persistence and supply any required services. A transport alone doesn't implement partial reads, page queries or confirmations.
+
+| Option | Contract |
+| --- | --- |
+| `loader` | `(loads: readonly LoadKey[]) => Promise<LoadResult>` for missing sets of rows. |
+| `query` | `(request: QueryRequest) => Promise<QueryResult>` for one server page. |
+| `forceSync` | `(request: ForceSyncRequest) => Promise<ForceSyncResult>` to reread IDs. |
+| `revalidate` | `(request: RevalidateRequest) => Promise<RevalidateResult>` to check held rows again. |
+| `interest` | `(delta: InterestDelta) => void` to update the changes the stream should send. |
+| `reach` | `(stamp: number) => void` to advance the stream before applying a newer read result. |
+
+`$receive(packet: SyncPacket): void` applies changes, confirmations and rejections. `$ingest(model, rows): void` accepts row arrays in schema field order, optionally followed by a stamp and hidden field names. `$markCovered(model, field, key): void` records that a load key is complete; use `null` for both field and key for the whole model. Don't mark a partial result complete.
+
+For storage with the built-in driver, a `ClientStorage` adapter restores `StoredState` with `load()`, persists changes with `write()`, `writeAll()`, `setSession()` and `refetched()`, and journals pending transactions through `outbox()`, `outboxPut()` and `outboxDelete()`. `clear()` erases the data; `close()` releases resources. All return promises. See [How sync works](/docs/how-it-works) for the relationship between local rows and pending transactions.

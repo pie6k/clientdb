@@ -1,23 +1,23 @@
-# One todo list, two teammates
+# A checklist shared by two people
 
-Run the [Next.js + Prisma quick start](../../web/content/docs/quick-start.mdx) against a local Postgres database. The example builds the guide's TypeScript files, not a second copy of them.
+This Next.js example uses a real Postgres database and two local sign-ins. It assembles the TypeScript files in the [Next.js guide](https://clientdb.com/docs/quick-start) into a working app. The surrounding page, seed data and test sign-in live here.
 
-From the repository root, use Node 22+, Corepack and a **local** Postgres account that can create databases:
+From the repository root with Node.js 22+, Corepack and a local Postgres role allowed to create databases:
 
-```sh
+```bash
 corepack enable
 yarn install --immutable
-export CLIENTDB_TEST_PG=postgres://localhost:5432/postgres
+export CLIENTDB_TEST_PG='postgresql://localhost/postgres'
 yarn example
 ```
 
-Use your own local Postgres connection string. The command creates a disposable database, seeds two teammates and prints two local URLs. Open both, tick a todo as Alice, then click **Sync now** as Bob. Stop with Ctrl+C to remove the example database.
+Open both printed URLs. Check **Review the release notes** as Alice. After her write is no longer pending, select **Sync now** as Bob. His copy should now be checked too. Stop the runner with Ctrl+C to drop the disposable database.
 
-Each local server plays one user. This is a test fixture, not authentication for a deployed app. Use your app's session in the route handler.
+To verify offline edits, reload, reconnect and loss of access:
 
-## What to change
+```bash
+yarn playwright install chromium
+yarn example --test
+```
 
-- To change the schema selection, rules, route or todo component, edit its named code block in the [guide](../../web/content/docs/quick-start.mdx). The Prisma models are in the [docs fixture](../../docs-check/apps/todo/prisma/schema.prisma).
-- The [page](app/project.tsx) adds the current viewer, pending count and manual sync button. The generated `.app/` directory is replaced on each run.
-
-Run `yarn playwright install chromium` once, then `yarn example --test`. Chromium blocks sync requests while the page shell stays available. The test reloads an unsent edit, reconnects Alice, checks Bob's screen, removes Bob through Prisma and checks both screens again.
+The runner assigns each port a user. Never use that arrangement to authenticate real users: resolve a verified session in your [sync route](https://clientdb.com/docs/server/auth).

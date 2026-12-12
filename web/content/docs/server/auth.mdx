@@ -1,0 +1,114 @@
+---
+navTitle: "Identify the viewer"
+title: Authentication and sessions
+description: Connect your existing sign-in system to clientdb, set session limits, and pass verified claims to permission rules.
+---
+
+Your app signs the user in. The sync endpoint needs one result from that process: the ID of their `user` row. Return it from `session(request)` and [permission rules](/docs/server/permissions) can refer to it as `$.viewer.id`.
+
+The viewer ID identifies a person. A client ID identifies a device's stream of writes. Never use the client ID, a request body, or an unverified user ID as proof of identity.
+
+## Use an existing session cookie
+
+Mount the handler on the same origin as the app. The browser sends the cookie with sync requests. Pass your auth library's session lookup to this factory once when wiring the route:
+
+```ts
+import { createFetchHandler } from "@clientdb/server";
+import { engine } from "@/sync/engine";
+
+type LookupSession = (request: Request) => Promise<{ userId: string } | null>;
+
+export function makeSyncHandler(lookupSession: LookupSession) {
+  return createFetchHandler(engine, {
+    session: async (request) => {
+      const signedIn = await lookupSession(request);
+      if (!signedIn) return null;
+      return { viewer: signedIn.userId };
+    },
+  });
+}
+```
+
+If your identity provider's subject differs from the database ID, map it in the lookup. A missing session returns `401 Unauthorized` by default. Return `null` for a signed-out request; let unexpected lookup failures throw so a temporary failure doesn't look like a sign-out.
+
+## Verify a provider JWT
+
+When the client already has a bearer token, `verifyJwt(options)` returns a `session` callback. This example assumes the verified `sub` is the user ID. Replace the issuer, audience and public key URL with your provider's values.
+
+```ts
+import { createFetchHandler, verifyJwt } from "@clientdb/server";
+import { engine } from "@/sync/engine";
+
+export const handleSync = createFetchHandler(engine, {
+  session: verifyJwt({
+    jwks: "https://auth.example.com/.well-known/jwks.json",
+    issuer: "https://auth.example.com/",
+    audience: "checklist",
+  }),
+});
+```
+
+Pass a `token` callback to the [client](/docs/reference/client) that obtains the current token from your auth SDK. `requestToken(request)` reads `Authorization: Bearer …`. For browser WebSocket upgrades only, it also accepts `?token=`. Keep query strings out of access logs.
+
+| `verifyJwt` option | Behavior |
+| --- | --- |
+| `jwks` | JSON Web Key Set URL for RS256, ES256 or EdDSA. The callback caches keys; create it once. `fetch` overrides the fetch implementation. |
+| `secret` | For HS256, use a server-only random secret of at least 32 characters. At least one of `secret` or `jwks` is required. |
+| `issuer`, `audience` | Check `iss` and `aud` when supplied. Set both to limit tokens to this provider and app. |
+| `session(claims)` | Convert verified JWT claims to a `SyncSession` or `null`, optionally async. Defaults to `{ viewer: claims.sub }` for a nonempty string subject. |
+
+Verification requires a valid signature and a future `exp`, and respects `nbf`. A missing, invalid or expired token yields `null`. Failure to fetch the provider's keys can throw.
+
+## Set session limits
+
+`SessionFn<R>` can return a `SyncSession`, `null`, `undefined`, or `{ viewer: null, tenant }`, directly or by promise. Fetch and Next.js pass a `Request`. The Node server passes an `AuthRequest` with `headers`, a parsed `url` and optional `raw`. WebSocket upgrades don't run ordinary framework middleware.
+
+| `SyncSession` field | Default and effect |
+| --- | --- |
+| `viewer` | Required nonempty string. The viewer model defaults to `user`. |
+| `tenant` | `"default"`. Engine-owned tables isolate tenants; external tables, including Prisma's, only serve the default tenant. Never accept a tenant without verifying access to it. |
+| `claims` | `[]`. Declared values visible to rules and to this client. |
+| `readOnly` | `false`. When true, writes are refused with `ReadOnly`. A route's `readOnly: true` wins over the session. |
+| `load` | `"schema"`. The maximum [load mode](/docs/guides/load-modes) this client may request. |
+| `forceSync` | `false`. Enable deliberate reads of specific IDs for repair. Row permissions still apply. |
+
+`"lazy"` permits individual loads, relations and permitted queries, without whole-model loads. `"schema"` also permits eager startup models and whole-model reads. `"all"` additionally permits loading every readable model at startup. Configure the client to request at most the allowed mode. A request beyond the limit returns `403 NotAllowed`, not a smaller download.
+
+To serve signed-out users, enable `anonymous: true` on the handler **and** grant `$.public` in the relevant read rules. Anonymous sessions have no claims, are read-only, and use `"schema"` with `forceSync` off. `$.authenticated` excludes them.
+
+## Pass a verified claim
+
+A claim carries a fact from your session lookup into a rule. For example, a user can choose one active project. The choice narrows the checklist; it must not give them membership.
+
+```ts
+import { declareClaim } from "@clientdb/schema";
+import { defineModelRules, type SyncSession } from "@clientdb/server";
+import { schema } from "@/sync/schema";
+
+export const activeProject = declareClaim("activeProject").string();
+
+export function projectSession(userId: string, projectId: string | null): SyncSession {
+  return { viewer: userId, claims: [activeProject(projectId)] };
+}
+
+export const projectRules = defineModelRules(schema, "project", {
+  read: (project, $) => {
+    return $.and(
+      project.id.is($.claim(activeProject)),
+      project.members.some((member) => {
+        return member.userId.is($.viewer.id);
+      }),
+    );
+  },
+});
+```
+
+Return `projectSession(...)` from the session lookup. Check the claim in write rules too if selection should limit edits. To read it from the UI, put the declaration alone in a shared module and use `db.$session.claim(activeProject)`. Never store secrets in claims.
+
+`declareClaim(name)` is boolean by default. `.string()` takes a nonempty string or `null`; `.uuid()` requires a UUID or `null`. `false` and `null` leave a claim unset. Each name must start with a letter and contain only letters, digits or underscores. Duplicate settings or incompatible kinds are errors.
+
+## Renew access and sign out
+
+HTTP resolves the session on each request. A live connection authenticated by callback rechecks the original upgrade request periodically (default 300 seconds). A separate [WebSocket host](/docs/transports/http) can use short-lived sync tokens instead. Its session changes on renewal; expiry without renewal closes the socket. A signed token carries a snapshot of access until it expires.
+
+On sign-out or account switch, stop using the old view and `await db.$clear()` before showing the next account. It removes local rows **and pending writes** across tabs sharing storage. If unsent work must reach the server first, `await db.$sync()` while still signed in and handle any refusals. `db.$close()` alone leaves persisted data in place.

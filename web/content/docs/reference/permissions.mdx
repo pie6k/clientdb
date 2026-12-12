@@ -1,0 +1,167 @@
+---
+navTitle: "Permission rules"
+title: Permissions API
+description: Define read rules, field visibility, write conditions, validation and query limits with @clientdb/server.
+---
+
+Use `defineModelRules` once per synced model, then pass the combined `permissions` to [createEngine](/docs/server/engine). See [Project permissions](/docs/server/permissions) for a complete policy.
+
+## Rule builders
+
+All three functions come from `@clientdb/server`. They require a schema with a viewer model (`user` by default). Use the same schema instance throughout.
+
+| Signature | Result |
+| --- | --- |
+| `defineModelRules(schema, model, options)` | A `RuleSet` for a client model. Unknown and `serverOnly` models are errors. |
+| `defineRule(schema, model, condition, options?)` | A function that takes a rule row of that model and returns an expression. `options.name` gives the access path a stable name. |
+| `definePermissions(schema, rules, options?)` | A `Permissions` object. Accepts an array of rule sets or an object such as a module namespace; ignores non-rule exports in the object. Duplicate model definitions throw. |
+
+`definePermissions` accepts `strict` and `groups`. `strict` defaults to `true` except in production. It reports missing read rules for synced models and missing field rules for restricted fields. With `strict: false`, missing rules grant nothing. Set it explicitly to `true` to check every deployment. `serverOnly` models don't need rules.
+
+```ts
+import { defineModelRules, defineRule } from "@clientdb/server";
+import { schema } from "@/sync/schema";
+
+const isProjectAdmin = defineRule(schema, "project", (project, $) => {
+  return project.members.some((member) => {
+    return $.and(member.userId.is($.viewer.id), member.role.is("admin"));
+  });
+}, { name: "project.admin" });
+
+export const todoRules = defineModelRules(schema, "todo", {
+  read: (todo, $) => {
+    return $.canRead(todo.project);
+  },
+  delete: {
+    when: (todo, $) => {
+      return $.anyOf({
+        author: todo.authorId.is($.viewer.id),
+        admin: isProjectAdmin(todo.project),
+      });
+    },
+  },
+  query: {
+    fields: { projectId: ["is"], done: ["is"], title: ["startsWith"] },
+    maxLimit: 50,
+  },
+});
+```
+
+This is one model's rule set. Combine it with a project read rule. A viewer must be able to read an existing todo before the server considers either delete branch.
+
+## Conditions and helpers
+
+`Rule<S, N>` is a synchronous `(row, $) => Condition`. The arguments describe fields and relations; they aren't database records. `definePermissions` records the expressions, so use `.is()` instead of `===` and `$.and` instead of JavaScript `&&`. Use `validate` for code that needs actual values.
+
+| Expression | Meaning |
+| --- | --- |
+| `field.is(value)`, `field.isNot(value)` | Compare with a literal, or on string fields with a viewer ID or value claim. |
+| `field.in(values)`, `field.notIn(values)` | Compare with an array of non-null literals. |
+| `field.isNull()`, `field.notNull()` | Test for null. A boolean field on its own tests for `true`. |
+| `row.project`, `project.members.some(condition)` | Follow a to-one relation, or require a matching row in a collection. Put the viewer and role tests in the same `some` so they match the same membership. |
+| `$.viewer.id`, `$.viewer.row` | Verified viewer ID and viewer model reference. The viewer row doesn't support collection traversal. |
+| `$.authenticated`, `$.public` | Every signed-in viewer, or everyone including [anonymous sessions](/docs/server/auth). |
+| `$.claim(declaration)` | A condition for a boolean claim; a comparison value for a string or UUID claim. |
+| `$.canRead(row)` | Use the target's complete row read rule, not its restricted field rules. |
+| `$.and(...conditions)`, `$.or(...conditions)`, `$.not(condition)` | Require all, any, or the inverse. |
+| `$.anyOf({ label: branch, ... })` | At least one named branch must pass. An array within a branch requires all its conditions. A top-level write rule's labels can appear in refusals. |
+| `$.named(name, condition)` | Name an access path. Don't reuse a name for different paths. `user`, `authenticated`, `public` and names starting with `claim:` are reserved. |
+| `$.group(name, anchor?)` | Check a custom group's membership at a row field, or globally if omitted. |
+
+### Read rules the engine can track
+
+`createEngine` compiles row and field rules into an access plan: a description of how a change, such as removing a membership, affects readers. Unsupported expressions throw `AccessCompileError`. Run `compilePlan(schema, permissions)` to check this without connecting to Postgres.
+
+- Give each read branch an audience. A filter such as `todo.done.is(false)` alone is an error; use `$.and($.authenticated, todo.done.is(false))` if every signed-in viewer may see open todos. `false` explicitly denies access.
+- Follow one relation per `$.canRead` in a read rule. Put the next hop in the related model's rule. `$.canRead(todo)` inside `todo.read` would refer to itself. Negating `$.canRead` isn't supported.
+- Prefer the row's own fields. To filter on a parent field, include `$.canRead(row.parent)` in the same branch. Comparing a parent's own field to the viewer ID for equality is also supported without that check. Compare viewer fields with literals and claim values with the row's own columns.
+- For membership, start from the row or its parent and match the viewer ID on a collection row. Arbitrary joins and counts aren't read rules. Don't base visibility on a restricted column of the row.
+
+For a custom group, supply `groups[name].members(viewerId, db)` returning the anchor IDs the viewer holds, synchronously or by promise (`["*"]` for global membership). `db` offers `get(model, id)` and `find(model, field, value)`. Describe every dependency in `affects`: each model maps a changed row to a viewer ID, an array of IDs, `null` for none, or `"*"` for all viewers in that tenant. Missing dependencies can leave membership out of date.
+
+## Restricted fields
+
+`read` accepts a rule, or `{ when, fields }` for models with `.restricted()` fields. A viewer needs both `when` and the field's own rule. A hidden value reads as `undefined`, distinct from a visible `null`. Ordinary fields are always delivered with the row.
+
+For example, this isolated version of the checklist's `user` model shares names with every signed-in user and email only with its owner:
+
+```ts
+import { createSchema, model, t } from "@clientdb/schema";
+import { defineModelRules } from "@clientdb/server";
+
+const directory = createSchema({
+  user: model({ name: t.string(), email: t.string().restricted() }),
+});
+
+export const userRules = defineModelRules(directory, "user", {
+  read: {
+    when: (_user, $) => {
+      return $.authenticated;
+    },
+    fields: {
+      email: (user, $) => {
+        return user.id.is($.viewer.id);
+      },
+    },
+  },
+});
+```
+
+Apply both changes to your shared schema and its rule set. Adding a field rule without marking the field restricted throws. An update can't submit a hidden field, even with its current value.
+
+## Write rules
+
+Each operation needs its own grant. A refusal rolls back the entire client transaction. Existing rows the viewer can't read and missing rows both produce `NotFound`; a row already written in this transaction counts as known.
+
+| `ModelPermissions` option | Check |
+| --- | --- |
+| `create: { when, enforce? }` | `when` sees the proposed row. `enforce` is a field map or a function of `$` returning one. Listed fields must match a literal, `$.viewer.id` or a value claim on create and whenever changed by update. It supplies no defaults. |
+| `update: { when, fields }` or an array of groups | Each changed field must belong to at least one group whose condition passes both before and after. Different fields can use different groups. Automatically stamped `updatedAt` fields belong to every group. |
+| `delete: { when }` | Checks the stored row. Review the schema's `onDelete` actions too: cascades and nulling related keys follow the parent delete, without independent child grants. |
+| `archive: { when }` | Controls archive and unarchive on archivable models. Creating an archived row also requires archive permission. Restoring hard-deleted rows runs create checks. |
+
+Empty update groups, empty field lists, unknown fields, generated fields, `id`, and fields that form a derived ID are invalid in `update`.
+
+### validate(input)
+
+Return `null` to accept or a nonempty message to reject with `Validation`. Promises are supported. The message goes to the client as written.
+
+```ts
+import { defineModelRules } from "@clientdb/server";
+import { schema } from "@/sync/schema";
+
+export const projectRules = defineModelRules(schema, "project", {
+  read: (project, $) => {
+    return project.members.some((member) => {
+      return member.userId.is($.viewer.id);
+    });
+  },
+  update: {
+    fields: ["name"],
+    when: (project, $) => {
+      return project.members.some((member) => {
+        return $.and(member.userId.is($.viewer.id), member.role.is("admin"));
+      });
+    },
+  },
+  validate: ({ after }) => {
+    if (after && !after.name.trim()) return "Give the project a name.";
+    return null;
+  },
+});
+```
+
+`input` contains `operation` (`create`, `update`, `delete`, `archive` or `unarchive`), `viewer` (ID), `before` (null on create), `after` (null on delete) and `db`. `await db.find(model, field, value)` reads matching rows inside the transaction, before the current operation is stored. These are server reads; don't disclose private values in errors. Use [beforeCommit](/docs/server/writes) to inspect the result of all operations together.
+
+## query
+
+`query: { fields, maxLimit }` enables [server queries](/docs/client/queries). `maxLimit` is a required positive integer. `fields` lists allowed filter operators, not the columns returned. The read rule still limits results.
+
+| Field kind | Available operators |
+| --- | --- |
+| Boolean | `is`, `in` |
+| Number, timestamp, decimal | `is`, `in`, `gt`, `gte`, `lt`, `lte` |
+| String, ID, UUID, enum | All the above plus `contains`, `startsWith`, `endsWith` |
+| JSON | None |
+
+`orderBy` doesn't need an entry in `fields`. JSON can't be ordered; restricted fields can't be filtered or ordered. A missing query rule or a disallowed filter returns `Forbidden` (403). A malformed condition or a limit over `maxLimit` returns `BadRequest` (400).

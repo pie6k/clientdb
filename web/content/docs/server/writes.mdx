@@ -1,0 +1,138 @@
+---
+navTitle: "Server-side logic"
+title: Server writes
+description: Seed a project, run work inside a client's transaction, and sync changes made through SQL or an ORM.
+---
+
+The first person to join a project can't rely on a rule that requires existing membership. Create the project and that membership together on the server. From then on, ordinary checklist edits can go through the member's session.
+
+| Goal | Use | Runs client write rules? |
+| --- | --- | --- |
+| Seed data or run a trusted job | `engine.systemWrite` | No |
+| Submit a change as a verified viewer | `engine.mutate` with a client ID | Yes |
+| Write an audit record only if the client's edit commits | `beforeCommit` | The client's changes have passed their checks. Your SQL is trusted. |
+| Keep an existing SQL or Prisma writer | Normal database transaction | No |
+
+All four paths can reach connected clients through Postgres capture triggers. Read rules still determine which rows each viewer receives.
+
+## Create the first membership
+
+Call this from a trusted workflow after checking who may create a project. The owner must already have a user row.
+
+```ts
+import { generateId } from "@clientdb/schema";
+import { engine } from "@/sync/engine";
+
+export async function createProject(ownerId: string, name: string) {
+  const projectId = generateId();
+  await engine.systemWrite([
+    { type: "create", model: "project", id: projectId, data: { name } },
+    {
+      type: "create",
+      model: "member",
+      id: generateId(),
+      data: { projectId, userId: ownerId, role: "admin" },
+    },
+  ]);
+  return projectId;
+}
+```
+
+`systemWrite(operations, { tenant? }?)` runs one transaction and resolves to `void` on commit. A refused operation throws and rolls back the batch. It checks field names, types and required values, and applies schema delete behavior. It skips viewer permissions, `enforce`, `validate` and `beforeCommit`. It doesn't deduplicate jobs. Use your own stable business key when a job may be retried.
+
+Use the verified tenant for [native tables](/docs/server/engine) if it isn't `"default"`. Never pass an untrusted operation list to `systemWrite`.
+
+## Apply a change as a person
+
+If an app route should have the same rights as the checklist UI, pass a verified `Session` to `mutate`. Keep a stable client ID, a unique transaction ID and the original sync position across retries. This example receives those from a sync-aware caller:
+
+```ts
+import type { Session } from "@clientdb/server";
+import { engine } from "@/sync/engine";
+
+export async function completeTodo(
+  session: Session,
+  todoId: string,
+  clientId: string,
+  transactionId: string,
+  baseSyncId: string,
+) {
+  const result = await engine.mutate({ session, clientId }, {
+    clientId,
+    clientTransactionId: transactionId,
+    baseSyncId,
+    operations: [
+      { type: "update", model: "todo", id: todoId, data: { done: true } },
+    ],
+  });
+  if (!result.ok) return result.rejection;
+  return null;
+}
+```
+
+`{ ok: true, duplicate: true }` means the transaction already committed. `{ ok: false, rejection }` is a decision about this write. An `Unavailable` exception isn't: a lost response may follow a successful commit. Retry with the same identifiers. See [transaction recovery](/docs/reference/protocol).
+
+## Commit an audit record with a checkmark
+
+Suppose you need to record who completed each todo. A separate insert after the request returns could fail even though the checkmark was saved. Use `beforeCommit` so Postgres saves both or neither.
+
+Create the `todo_completion` table with the [migration example](/docs/server/migrations). Add this hook to the engine serving client writes, keeping the engine's other options:
+
+```ts
+import { createEngine } from "@clientdb/server";
+import { permissions } from "@/sync/permissions";
+
+export const engine = createEngine({
+  permissions,
+  async beforeCommit(writes, $) {
+    for (const write of writes.of("todo")) {
+      if (!write.after?.done || write.before?.done) continue;
+      await $.sql.query(
+        `INSERT INTO todo_completion (tenant_id, todo_id, viewer_id)
+         VALUES ($1, $2, $3)`,
+        [$.session.tenant, write.id, $.viewer.id],
+      );
+    }
+  },
+});
+```
+
+This records each transition into `done`, including a todo created complete. It doesn't log edits to already completed todos. The audit table needn't be in the synced schema.
+
+### What the hook receives
+
+`beforeCommit(writes, $)` runs after a client transaction has written rows, before commit. It can return `void` or `Promise<void>`. No actual row writes means no callback.
+
+- `writes` is ordered and iterable. `writes.size` counts writes, not distinct rows. `writes.of("todo")` narrows the type. Each write has `model`, `id`, `operation`, `before` (null on create) and `after` (null on delete). Cascaded deletes and foreign keys set to null appear as deletes and updates.
+- `$.viewer` has `id` and `claims`. `$.session` includes the tenant. `$.clientId` and `$.transactionId` identify the client's transaction.
+- `$.sql.query(sql, params?)` runs on the same transaction. `$.transaction` is its `pg` client by default. Set `transaction: prismaTransaction(prisma)` from `@clientdb/prisma` to use a [Prisma transaction client](/docs/schema/prisma). Don't use a separate pool or top-level ORM client inside the hook.
+- `$.afterCommit(work)` schedules work after a successful commit and before the response. Failure is logged and can't undo the commit.
+
+Throw `new TransactionRejected("Validation", "…")` from `@clientdb/server` to roll back and show a specific message. The other supported codes are `Conflict`, `Forbidden` and `NotFound`. Unexpected failures can produce a generic refusal or a retry. Keep the hook short: it holds locks, and Postgres contention can cause the engine to rerun it.
+
+Don't send mail or make other irreversible calls inside `beforeCommit`. For delivery that must survive a process crash, insert a job row in the same transaction and have a worker send it. `afterCommit` alone isn't durable.
+
+## Keep existing database writers
+
+After [setup](/docs/server/migrations), triggers capture committed inserts, updates and deletes on synced tables, including writes from your ORM, a SQL job, or the hook itself. They don't run `beforeCommit` recursively. An external writer is responsible for authorization, validation and database constraints.
+
+For example, a trusted native-table job can complete the remaining todos in one statement:
+
+```ts
+import { engine } from "@/sync/engine";
+
+export async function closeChecklist(tenant: string, projectId: string) {
+  return engine.withTenant(tenant, async (client) => {
+    const result = await client.query(
+      `UPDATE m_todo SET done = true
+       WHERE tenant_id = $1 AND "projectId" = $2 AND done = false`,
+      [tenant, projectId],
+    );
+    return result.rowCount;
+  });
+}
+```
+
+`withTenant` sets the transaction's tenant context; it doesn't add a `WHERE` clause. Keep the tenant predicate. For mapped tables use your actual table and column names.
+
+Commit and delivery are separate. With a live server, the background loop publishes changes. On serverless HTTP, the next inline sync processes them. To check delivery, sync a second authorized client and read the checklist. Large statements and `TRUNCATE` can prompt a recheck of affected data instead of one event per row.

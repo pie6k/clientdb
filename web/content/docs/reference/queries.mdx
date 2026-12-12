@@ -1,0 +1,165 @@
+---
+navTitle: "Queries and collections"
+title: "Query API"
+description: "Reference for model accessors, live collections, field filters, sort order, server pagination, load status and forceSync."
+---
+
+`db.todo.where(...)` describes a local collection. `db.todo.query(...)` describes a paged search that asks the server for matches. Both let you read results synchronously and observe later changes. Only the server query uses a page size to bound the request.
+
+```ts
+import { db } from "@/sync/db";
+
+export function projectSearch(projectId: string, text: string) {
+  const checklist = db.todo.where({ projectId }).orderBy("title");
+  const search = db.todo.query({
+    where: { projectId, title: { contains: text, mode: "insensitive" } },
+    orderBy: ["title", "asc"],
+    limit: 25,
+  });
+  return { checklist, search };
+}
+```
+
+The search assumes the server allows `is` on `projectId`, `contains` on `title` and a limit of 25. For a screen built around these reads, see [Query a checklist](/docs/client/queries).
+
+## ModelAccessor
+
+`ModelAccessor<E, I>` is a `Collection<E>` with model-wide operations. `E` is the live entity type; `I` is the insert input. `ReadOnlyModelAccessor<E>` omits `create` and returns read-only entities.
+
+| Member | Result |
+| --- | --- |
+| `db.todo.get(id: string)` | `E` or `undefined`. Looks up a row directly, including archived rows. An absent lazy row can start an ID load. |
+| `db.todo.archived` | `Collection<E>` containing only archived rows, including those archived through a cascading parent. |
+| `db.todo.create(data: I)` | New entity. See [Client API](/docs/reference/client) for defaults and write methods. |
+| `db.todo.query(options: QueryOptions<E>)` | `ServerQuery<E>` for this model. Not available on filtered or relation collections. |
+| `db.todo.forceSync(ids: readonly string[])` | `Promise<ForceSyncOutcome>` for an explicit server reread. |
+
+`db.todo` and `project.todos` normally exclude archived rows. `todo.project` and `todo.author` are single entities, not collections. A relation can read as `null` when its key is null or its target isn't available locally. For nullable or potentially unreadable relations, the type also includes `null`.
+
+## Reading results
+
+These properties belong to both `Collection<E>` and `ServerQuery<E>`. They describe the current result, including any limit or page boundary.
+
+| Property | Type | Meaning |
+| --- | --- | --- |
+| `all` | `readonly E[]` | Current members in order. The array isn't updated in place; the entities are live. |
+| `first`, `last` | `E` or `null` | First or last current member. Empty results return `null`, not `undefined`. |
+| `count` | `number` | Number shown, not an unbounded total. |
+| `isEmpty` | `boolean` | Whether there are zero current members. Can be true before a load finishes. |
+| `status` | `CollectionStatus` | `"partial"`, `"loading"` or `"complete"`. Semantics differ below. |
+| `isLoading` | `boolean` | Exactly `status === "loading"`. Doesn't indicate every background request. |
+
+Both support `for...of` in result order. Read a property inside `db.$effect()`, [React](/docs/client/reactivity) or a MobX observer to subscribe. Reading `.all` tracks the visible members and order; fields such as `todo.title` must also be read in a tracked scope if changes to those fields should update the display.
+
+## Collection methods
+
+`where`, `orderBy`, `limit` and `includeArchived` return a derived `Collection<E>` without changing the original. Build the collection before reading its members.
+
+| Method | Behavior |
+| --- | --- |
+| `get(id: string)` | Returns `E` or `undefined` within this collection's filters, archive selection and limit. Unlike `db.todo.get(id)`, it can load the collection to answer. |
+| `where(filter: Filter<E>)` | Adds a field object or local predicate. Successive calls require all filters to pass. |
+| `orderBy(key, direction?)` | Sort by a field or a local function. `direction` defaults to `"asc"`; `"desc"` reverses the comparison. |
+| `limit(count: number)` | Show at most `count` rows. Use a nonnegative integer. A later field-query limit replaces an earlier one. In 0.9.2, a direct, unobserved read of `count` or `isEmpty` on a filtered `limit(0)` can ignore the limit. The [source checkout](/docs/versions) fixes this. |
+| `includeArchived()` | Include both archived and active rows, keeping other filters. |
+| `preload(): Promise<void>` | Fetch the missing set, share an in-flight request or resolve immediately if complete or no loader exists. Rejects on load failure. |
+
+### where and Where
+
+`Filter<E>` accepts `Where<E>` or `(entity: E) => boolean`. A `Where` object names stored scalar fields, not relations, custom getters or methods. Fields are combined with AND. A field's `FieldFilter` is a value, a readonly array of values or a compatible operator object.
+
+| Form | Example | Meaning |
+| --- | --- | --- |
+| Value | `{ done: false }` | Equality, named `is` in query rules. |
+| Array | `{ authorId: ["ada", "sam"] }` | Any listed value, named `in` in query rules. `[]` matches none. |
+| `gt`, `gte`, `lt`, `lte` | `{ title: { gte: "A", lt: "M" } }` | Greater than, at least, less than, at most. All supplied comparisons must pass. |
+| `contains` | `{ title: { contains: "proof" } }` | Literal substring. |
+| `startsWith`, `endsWith` | `{ title: { startsWith: "Review" } }` | Literal prefix or suffix. |
+| `mode: "insensitive"` | `{ title: { endsWith: "copy", mode: "insensitive" } }` | Lowercases both sides for text operators. Default is case-sensitive. |
+| `or` | `{ done: false, or: [{ authorId: "ada" }, { title: "Review" }] }` | Require the outer fields and at least one alternative. Each alternative can require several fields. |
+
+`or` takes one level of field objects. Nested `or` is invalid. `or: []` matches nothing; an empty alternative `{}` matches everything permitted by the outer fields. An omitted or `undefined` field condition adds no constraint. If a project ID is required, guard against a missing ID before building a query.
+
+Use `null` for a nullable field's null value, directly or in a list. Nulls don't pass ranges or text tests. An empty operator object is invalid. `mode` requires a text operator; it doesn't alter equality, ordering or range comparisons.
+
+| Stored kind | Supported field conditions |
+| --- | --- |
+| Boolean | Equality and lists |
+| Number, timestamp, decimal | Equality, lists and ranges. Decimals are strings compared numerically. |
+| String, ID, UUID, enum | Equality, lists, ranges and text operators |
+| JSON | No declarative field conditions or field sorting; use a local predicate for filtering. |
+
+Unknown fields, unsupported operators and invalid values can throw while constructing the query. The server additionally checks query permissions. `WhereOperator` names the operations on the wire and in rules, including `is` and `in`; use direct values and arrays in typed filters.
+
+### orderBy and function filters
+
+`orderBy(key: SortKey<E>, direction?)` accepts a scalar field name. Chain field sorts in priority order. Repeating a field moves it to the end with the new direction. Equal field values break ties by ascending ID. Ascending local order puts nulls first, compares text by UTF-16 code units and sorts `false` before `true`. Specify an explicit order when the order of a local list matters.
+
+The function form takes `(entity: E) => string | number | null`. It and function predicates run locally over the base result when dependencies change. A function-based sort has a single sort key; a later sort at that stage replaces it. Narrow with field filters first and apply the final limit last.
+
+```ts
+import { db } from "@/sync/db";
+
+export function todosByAuthor(projectId: string) {
+  return db.todo
+    .where({ projectId, done: false })
+    .where((todo) => {
+      return todo.title.trim().length > 0;
+    })
+    .orderBy((todo) => {
+      return todo.author?.name ?? null;
+    })
+    .limit(10);
+}
+```
+
+### Local collection status
+
+For eager models, collection status is `"complete"` even before startup finishes. Use `$ready()` to gate the initial display. For lazy models, status describes whether the client has all rows for the selected load key, or the whole model if there is no key.
+
+- `"partial"`: missing coverage and no request in progress, including after failure.
+- `"loading"`: queued or fetching, even if some local matches exist.
+- `"complete"`: the requested set has been loaded. No guarantee of a current network connection.
+
+Status reads alone don't request a local load. Reading members, counting, checking emptiness or calling `preload()` does. A local `limit()` doesn't shrink the download. See [Loading](/docs/guides/load-modes) for how equality on an ID, foreign key or unique field determines the request.
+
+## ServerQuery
+
+`db.todo.query(options: QueryOptions<E>): ServerQuery<E>` returns a live result, not a promise. The client combines rows already here with rows the server returns. They share identity with `db.todo.get(id)`. Archived rows are excluded. Unlike a collection, this result has no chainable filters, `get()` or `includeArchived()`; pass the entire request to `query()`.
+
+| Option | Requirement |
+| --- | --- |
+| `limit: number` | Required positive integer per page, at most the model's `query.maxLimit`. No default. |
+| `where?: Where<E>` | Defaults to all readable matches. No functions. [Query rules](/docs/reference/permissions) must allow each field and operator, including alternatives. |
+| `orderBy?: readonly [field, direction]` | One orderable, unrestricted field and `"asc"` or `"desc"`. Defaults to ascending ID. Ties use ascending ID. |
+
+An invalid limit, unknown sort field or invalid direction can throw synchronously. The server can still reject a validly formed request, for example when no query rules are defined or the page size is too large.
+
+### Request and pagination
+
+Reading a result property such as `.all`, `.count` or `.status` schedules the initial request. `hasMore` alone doesn't start it. Matching local rows can display immediately. Alternatively, use `preload()` to wait and catch failures explicitly.
+
+| Member | Behavior |
+| --- | --- |
+| `preload(): Promise<void>` | Get the initial answer without rendering. Reuses an in-flight or complete answer. Retries an unanswered failed request. |
+| `hasMore: boolean` | The last server answer included a next page. `false` before the first answer. |
+| `loadMore(): Promise<void>` | Append the next page. Before the first answer, behaves like `preload()`. After the final page, does nothing. |
+| `refresh(): Promise<void>` | Ask again from the beginning for up to the number of pages already loaded, at least one. Keeps prior results available while fetching. |
+
+`count` and `all` cover the accumulated window, at most `limit` times the number of pages loaded. While there's another page, rows beyond the last returned position don't appear early. Local edits can move rows into or out of the window, so its size needn't equal a full page.
+
+### Server query status
+
+| Status | Meaning |
+| --- | --- |
+| `"loading"` | Waiting for an answer with no matches to display. |
+| `"partial"` | Local matches are available before an answer, or the result lacks a current answer and isn't loading. Includes a failed first request. |
+| `"complete"` | The requested pages have an answer. `hasMore` can still be true, and refresh can be in progress. |
+
+Repeated identical requests can reuse a cached answer. A cached query becoming observed again asks the server to recheck it. Local matches stay live, but a newly matching row known only to the server may need `refresh()`. A failed background refresh can leave the old result complete; catch the returned promise if you need to report failure. Without a query service, local matches remain partial and `preload()` and `refresh()` resolve without requesting a page.
+
+## forceSync
+
+`db.todo.forceSync(ids)` accepts IDs whether or not the rows are present. `todo.forceSync()` selects the current row. Both return `Promise<ForceSyncOutcome>`. The client splits ID batches to fit the server's limit, reapplies readable rows and their eager children, and drops missing requested rows from the server-backed state.
+
+`missing: readonly string[]` includes both nonexistent and unreadable IDs. The server session must enable `forceSync`; otherwise the call rejects with `NotAllowedError` for `"forceSync"`. A client without a service rejects the call. Use `$sync()` for normal catch-up, `preload()` for an incomplete set and `refresh()` for a paged search.

@@ -1,414 +1,212 @@
 ---
-title: "Quick start: Next.js + Prisma"
-navTitle: "Quick start"
-description: "Add clientdb to the Next.js + Prisma app you already have. Everything runs inside your app; nothing else to host."
+navTitle: "Next.js quick start"
+title: "Quick start: Next.js and Postgres"
+description: "Share a project between two users, save an edit offline and remove a member without refreshing the page."
 ---
 
-By the end of this page, your existing app's data will be available in the browser, instantly readable and writable, and kept in sync with Postgres. Nothing new to host: it all runs in a Next.js route handler, so it works on Vercel and Neon as is.
+Start with a checklist in Postgres. Alice and Bob can both see the project, but neither should be able to change its membership from the browser. You'll give them exactly one write: checking a task on or off.
 
-Start with one screen: a project's todos. You'll sync users, projects, memberships, todos and comments. The rest of your app can keep its existing endpoints.
+## Run the finished app
 
-[Run these snippets as a Next.js app](https://github.com/pie6k/clientdb/tree/main/examples/todos) to try the same list as two teammates.
+The example builds a Next.js App Router project from the files below. You'll need Node.js 22+, Corepack and a local Postgres role that can create databases. Use a disposable development database, not a production URL.
 
-Here's what you'll add, and why:
+```bash
+git clone -b cursor/sync-engine-v2-105e https://github.com/pie6k/clientdb.git
+cd clientdb
+corepack enable
+yarn install --immutable
+export CLIENTDB_TEST_PG='postgresql://localhost/postgres'
+yarn example
+```
 
-| Step | What | Why |
-|---|---|---|
-| 1 | A Prisma generator | clientdb reads your models from `schema.prisma` |
-| 2 | `schema.ts` | picks which models and columns go to browsers, and which load up front |
-| 3 | a `permissions/` folder, one file per model | says who may read and write what (this replaces your API checks) |
-| 4 | the engine and a route handler | the one endpoint browsers talk to |
-| 5 | nothing, or one migration | changes your server makes with Prisma (or SQL) reach browsers too, without changing that code |
-| 6 | the client | reads and writes from React |
+Open the two local URLs printed for Alice and Bob. Check **Review the release notes** as Alice, wait for her pending count to clear, then click **Sync now** as Bob. Both boxes should be checked. The button makes the timing explicit; HTTP clients also sync in the background.
 
-New to the idea? Read [How it works, in 5 pictures](/docs/how-it-works) first; it takes two minutes.
+The runner creates and seeds a temporary database and simulates sign-in on separate local ports. Stop it with Ctrl+C to drop that database. Run `yarn example --test` with Playwright Chromium installed to exercise offline reload and membership removal automatically.
 
-<Callout type="tip">
-Install the packages first; see [Installation](/docs/installation).
-</Callout>
+## Map the tables you want to share
 
-## 1. Add the generator
+In an existing TypeScript app, keep your Prisma client and your authentication library. The example uses `@/` for `src/` and assumes your database has `Project`, `User`, `Member` and `Todo` models. A project has `members` and `todos`; a user has `memberships`. Each task belongs to a project and has a title, a `done` flag and an author.
 
-Add the generator to `prisma/schema.prisma`:
+```bash
+npm install @clientdb/prisma @clientdb/server @clientdb/client @clientdb/react
+```
 
-```prisma title="prisma/schema.prisma"
+Add this generator alongside your existing one in `prisma/schema.prisma`. Run `npx prisma generate` to produce `prismaModels`. These are model definitions, not a database connection.
+
+```prisma
 generator clientdb {
   provider = "clientdb-prisma"
   output   = "../src/generated/clientdb"
 }
 ```
 
-```bash
-npx prisma generate   # writes src/generated/clientdb/index.ts
-```
-
-clientdb's bookkeeping lives in its own Postgres schema, `clientdb`, which the engine creates when it first starts. Nothing goes into `schema.prisma`, and your tables' DDL stays Prisma's.
-
-## 2. The schema, shared by server and browser
-
 ```ts title="src/sync/schema.ts"
 import { fromPrisma } from "@clientdb/prisma";
-import { prismaModels } from "../generated/clientdb";
+import { prismaModels } from "@/generated/clientdb";
 
 export const schema = fromPrisma(prismaModels, {
-  sync: ["User", "Project", "Member", "Todo", "Comment"],
-  omit: { User: ["passwordHash"] }, // stays on the server
+  sync: ["Project", "Member", "Todo", "User"],
+  omit: { User: ["passwordHash", "email"], Project: ["inviteCode"] },
   models: {
-    User: { load: "eager" },
     Project: { load: "eager" },
-    Member: { load: "eager", relations: { user: { mayBeUnreadable: true } } },
-    Todo: { load: "eager", relations: { author: { mayBeUnreadable: true } } },
-    Comment: { relations: { author: { mayBeUnreadable: true } } },
+    Member: {
+      load: "eager",
+      relations: { user: { mayBeUnreadable: true } },
+    },
+    Todo: {
+      load: "eager",
+      relations: { author: { mayBeUnreadable: true } },
+    },
+    User: { load: "eager" },
   },
 });
-export type Schema = typeof schema;
 ```
 
-- **`load: "eager"`**: every row of the model this user may read arrives when the app starts, so reading it never waits. Use it for models that stay small per user.
-- **Lazy, the default**: the rest load when something reads them. Comments arrive per todo, the first time `todo.comments` is read.
-- **Relations and `onDelete` come from `schema.prisma`**: `Comment.todo` says `onDelete: Cascade` there, so deleting a todo deletes its comments on every device too, and undo brings them back.
+The example also omits a private `Project.inviteCode`. Adapt the `omit` lists to your actual columns. Each user starts with every **readable** row in these four models. That's convenient for a short checklist. Use [lazy loading](/docs/guides/load-modes) if a single person can read thousands of projects. `mayBeUnreadable` accounts for a task whose author has left: the task stays visible, but `task.author` can be `null`.
 
-`sync` picks only the models on this screen. `mayBeUnreadable` makes a relation nullable in TypeScript: the author of a todo might have left the project. `omit` keeps a column off the device. See [Prisma](/docs/schema/prisma) for how to handle other columns and relations.
+## Limit access to members
 
-## 3. Permissions, server only
+Membership answers two questions: can I see this project, and can I check off its tasks? Express that test once. Only sync a user profile if it's the viewer's own profile or someone they share a project with.
 
-Permissions live in one file per model. Each rule receives the row and `$`, the permission helpers: `$.viewer.id` is the signed-in user, and `$.anyOf`, `$.and` and the others combine conditions. Everything is typed against your schema.
+```ts title="src/sync/permissions.ts"
+import { defineModelRules, definePermissions, defineRule } from "@clientdb/server";
+import { schema } from "@/sync/schema";
 
-Start with the project. Conditions you use in several models, such as "the viewer is a member of this project", are defined once with `defineRule` and imported where they're needed:
-
-```ts title="src/sync/permissions/project.ts"
-import { defineModelRules, defineRule } from "@clientdb/server";
-import { schema } from "../schema";
-
-export const isMember = defineRule(schema, "project", (project, $) => {
+const isMember = defineRule(schema, "project", (project, $) => {
   return project.members.some((member) => {
     return member.userId.is($.viewer.id);
   });
 });
 
-export const isAdmin = defineRule(
-  schema,
-  "project",
-  (project, $) => {
-    return project.members.some((member) => {
-      return $.and(member.userId.is($.viewer.id), member.role.is("admin"));
-    });
-  },
-  { name: "project.admin" }, // optional: a stable, readable id for a widely shared condition
-);
-
-export const projectRules = defineModelRules(schema, "project", {
-  read: (project) => {
-    return isMember(project);
-  },
-  update: {
-    when: (project) => {
-      return isAdmin(project);
+export const permissions = definePermissions(schema, [
+  defineModelRules(schema, "project", { read: isMember }),
+  defineModelRules(schema, "member", {
+    read: (member) => {
+      return isMember(member.project);
     },
-    fields: ["name"],
-  },
-});
-```
-
-Then the todos:
-
-```ts title="src/sync/permissions/todo.ts"
-import { defineModelRules } from "@clientdb/server";
-import { schema } from "../schema";
-import { isAdmin, isMember } from "./project";
-
-export const todoRules = defineModelRules(schema, "todo", {
-  read: (todo, $) => {
-    return $.anyOf({
-      shared: [todo.isPrivate.is(false), isMember(todo.project)],
-      author: [todo.authorId.is($.viewer.id), isMember(todo.project)],
-      admin: isAdmin(todo.project),
-    });
-  },
-  create: {
-    when: (todo) => {
-      return isMember(todo.project);
-    },
-    enforce: ($) => ({ authorId: $.viewer.id }),
-  },
-  update: {
-    when: (todo) => {
-      return isMember(todo.project);
-    },
-    fields: ["title", "done"],
-  },
-  delete: {
-    when: (todo, $) => {
+  }),
+  defineModelRules(schema, "user", {
+    read: (user, $) => {
       return $.anyOf({
-        author: [todo.authorId.is($.viewer.id), isMember(todo.project)],
-        admin: isAdmin(todo.project),
+        self: user.id.is($.viewer.id),
+        teammate: user.memberships.some((membership) => {
+          return isMember(membership.project);
+        }),
       });
     },
-  },
-});
-```
-
-`$.anyOf` passes when any one of its branches does. Each key is a short label for a branch, and an array means every condition in it must hold. The labels show up in errors, for example `Forbidden: todo.delete (author: no, admin: no)`. `enforce` lists fields that must equal a value. Here every todo this user creates must have their own id as `authorId`, so nobody can create a todo in someone else's name. The browser sends `authorId: db.$viewerId` itself; a write with any other value is rejected with `Forbidden: todo.authorId must equal the viewer's id`. Rules only check, they never change data.
-
-```ts title="src/sync/permissions/member.ts"
-import { defineModelRules } from "@clientdb/server";
-import { schema } from "../schema";
-import { isAdmin, isMember } from "./project";
-
-export const memberRules = defineModelRules(schema, "member", {
-  read: (member) => {
-    return isMember(member.project);
-  },
-  update: {
-    when: (member) => {
-      return isAdmin(member.project);
+  }),
+  defineModelRules(schema, "todo", {
+    read: (todo) => {
+      return isMember(todo.project);
     },
-    fields: ["role"], // promotion and demotion sync automatically
-  },
-  delete: {
-    when: (member, $) => {
-      return $.anyOf({
-        admin: isAdmin(member.project),
-        leaving: member.userId.is($.viewer.id),
-      });
+    update: {
+      when: (todo) => {
+        return isMember(todo.project);
+      },
+      fields: ["done"],
     },
-  },
-});
+  }),
+]);
 ```
 
-Comments are readable whenever their todo is, so their read rule says exactly that:
+`fields` limits this update even if someone sends a different request by hand. No rule allows a client to rename a task or add a member. [Permission rules](/docs/server/permissions) shows how to grant more actions.
 
-```ts title="src/sync/permissions/comment.ts"
-import { defineModelRules } from "@clientdb/server";
-import { schema } from "../schema";
+## Serve the sync route
 
-export const commentRules = defineModelRules(schema, "comment", {
-  read: (comment, $) => {
-    return $.canRead(comment.todo);
-  },
-  create: {
-    when: (comment, $) => {
-      return $.canRead(comment.todo);
-    },
-    enforce: ($) => ({ authorId: $.viewer.id }),
-  },
-});
-```
-
-`$.canRead(comment.todo)` holds when the viewer may read the comment's todo under the todo rule above. When a todo becomes private, its comments leave the devices that lose it, re-tagged in bulk.
-
-```ts title="src/sync/permissions/user.ts"
-import { defineModelRules } from "@clientdb/server";
-import { schema } from "../schema";
-import { isMember } from "./project";
-
-export const userRules = defineModelRules(schema, "user", {
-  read: (user, $) => {
-    return $.anyOf({
-      self: user.id.is($.viewer.id),
-      teammate: user.memberships.some((membership) => {
-        return isMember(membership.project);
-      }),
-    });
-  },
-});
-```
-
-Finally, combine the files with `definePermissions`:
-
-```ts title="src/sync/permissions/index.ts"
-import { definePermissions } from "@clientdb/server";
-import { schema } from "../schema";
-import { commentRules } from "./comment";
-import { memberRules } from "./member";
-import { projectRules } from "./project";
-import { todoRules } from "./todo";
-import { userRules } from "./user";
-
-export const permissions = definePermissions(schema, [userRules, projectRules, memberRules, todoRules, commentRules]);
-```
-
-In development a model without a read rule is an error that names it; list models that should never reach devices in `fromPrisma`'s `serverOnly` (or `exclude`). A missing write rule refuses that operation, and defining the same model in two files is an error. See [Permissions](/docs/server/permissions).
-
-## 4. The engine and the route handler
+Keep the engine on the server. It uses `DATABASE_URL` and installs sync tables and triggers on first use by default. Point it at the same database as Prisma. See [production setup](/docs/server/postgres) if the runtime role can't run DDL.
 
 ```ts title="src/sync/engine.ts"
 import { createEngine } from "@clientdb/server";
-import { permissions } from "./permissions";
+import { permissions } from "@/sync/permissions";
 
 export const engine = createEngine({ permissions });
 ```
 
 ```ts title="src/app/api/sync/[...path]/route.ts"
 import { clientdbHandler } from "@clientdb/server/next";
-import { auth } from "@/lib/auth"; // e.g. Better Auth
+import { auth } from "@/lib/auth";
 import { engine } from "@/sync/engine";
 
 export const { GET, POST } = clientdbHandler(engine, {
   session: async (request) => {
     const session = await auth.api.getSession({ headers: request.headers });
-    if (!session) {
-      return null; // signed out: the request is refused with 401
-    }
-    return { viewer: session.user.id }; // the id of the signed-in user's `User` row
+    return session ? { viewer: session.user.id } : null;
   },
 });
 ```
 
-`session(request)` is the only place clientdb learns who is signed in: the browser never says who it is, your server does. It's called on every request, so signing out takes effect at once. It can also return `readOnly: true` for a user who may read but not write, and claims such as "staff" (see [Permission recipes](/docs/guides/permission-recipes#staff-and-other-facts-about-the-session)). Same-origin requests carry the session cookie.
+Replace `auth.api.getSession` with your own verified session lookup. `viewer` must match a `User.id` in your database. Returning `null` here produces a 401. Don't copy the runner's simulated sign-in into an app.
 
-The handler serves every endpoint the client uses: `…/bootstrap` (the first load), `…/pull` (sync, writes included), `…/partial` (lazy loads) and `…/query` (server queries).
+## Keep the checklist between reloads
 
-No route segment config is needed: route handlers run on Node.js by default (Postgres needs TCP), and a handler that reads the request is always dynamic. Don't add `export const runtime` or `export const dynamic`: Next 16 rejects both when `cacheComponents` is on, which `create-next-app` enables by default.
-
-## 5. Writes from your server
-
-Your app keeps writing with Prisma in tRPC routers, server actions and webhooks. The engine installs one Postgres trigger per synced table when it first starts, and the triggers record each changed row in the same transaction as the write, so your write code needs no clientdb calls at all:
-
-```ts title="src/lib/createTodo.ts"
-import { prisma } from "@/lib/prisma";
-
-// Called by your existing server code after it has checked the viewer and project.
-export async function addTodo(projectId: string, authorId: string, title: string) {
-  await prisma.todo.create({ data: { projectId, authorId, title } }); // nothing else to add
-}
-```
-
-The triggers catch nested writes, `createMany` / `updateMany` / `deleteMany`, raw SQL, other services and rows removed by `ON DELETE CASCADE`. Nothing is lost if the write rolls back. Rows that existed before clientdb need nothing either: they are read from your tables like any other.
-
-Browsers see the change on their next sync: on focus, every 30 seconds while the tab is visible, or at once with live updates. Wrap a call to an existing endpoint in `db.$action` to sync when it returns.
-
-<Callout type="tip">
-Rather keep DDL out of the running app? Print the setup SQL into a Prisma migration, and create the engine with `setup: "verify"`, which checks it and refuses to serve until it matches:
-
-```bash
-npx clientdb setup src/sync/engine.ts --print-sql > prisma/migrations/20261203_clientdb/migration.sql
-npx prisma migrate dev
-```
-</Callout>
-
-See [Postgres: writes from your server](/docs/server/postgres#writes-from-your-server).
-
-## 6. The client
+One browser client per app is enough. It connects to `/api/sync` by default. `indexedDb()` saves data and pending writes in the browser; it doesn't cache the HTML or JavaScript needed to open the app offline.
 
 ```ts title="src/sync/db.ts"
 "use client";
-import { createDatabaseClient, indexedDb, type EntitiesOf } from "@clientdb/client";
-import { schema, type Schema } from "./schema";
+import { createDatabaseClient, indexedDb } from "@clientdb/client";
+import { schema } from "@/sync/schema";
 
 export const db = createDatabaseClient({
   schema,
-  storage: indexedDb(), // keeps data and unsent changes on the device; tabs share one connection
+  storage: indexedDb({ name: "checklist" }),
 });
-
-/** Every model's entity type, by name: `DB["Todo"]`, `DB["Project"]`. */
-export type DB = EntitiesOf<Schema>;
-export type Todo = DB["Todo"];
-export type Project = DB["Project"];
 ```
-
-That's all the configuration. The client syncs with `/api/sync` over plain HTTP: on load, when the window regains focus, after writes and on an interval. Creating it at module level is safe: it does nothing until it's first used in the browser. The local data is kept per signed-in user automatically.
-
-Wrap your app in `DatabaseProvider`. With `ready`, it shows the fallback until the eager models are loaded, from IndexedDB or the network:
 
 ```tsx title="src/app/providers.tsx"
 "use client";
 import { DatabaseProvider } from "@clientdb/react";
+import type { ReactNode } from "react";
 import { db } from "@/sync/db";
 
-export function Providers({ children }: { children: React.ReactNode }) {
+export function Providers({ children }: { children: ReactNode }) {
   return (
-    <DatabaseProvider db={db} ready fallback={<p>Loading projects…</p>}>
+    <DatabaseProvider db={db} ready fallback={<p>Opening checklist…</p>}>
       {children}
     </DatabaseProvider>
   );
 }
 ```
 
-Then read models straight from `db` in any component:
+Wrap the signed-in part of your page in `Providers`. The fallback stays visible until the checklist is usable. Before switching users, [clear the saved data](/docs/storage).
+
+## Render the list and edit a task
+
+Use `live` so React tracks both the query and the fields you read during rendering. Pass the selected project ID to `Todos` inside `Providers`.
 
 ```tsx title="src/app/projects/[projectId]/todos.tsx"
 "use client";
-import { live, useLive } from "@clientdb/react";
-import { db, type Todo } from "@/sync/db";
-
-// live() tracks every field and relation read while rendering: the checkbox and author stay current.
-const TodoRow = live(({ todo }: { todo: Todo }) => {
-  return (
-    <li>
-      <label>
-        <input
-          type="checkbox"
-          checked={todo.done}
-          onChange={() => {
-            todo.update({ done: !todo.done });
-          }}
-        />
-        {todo.title} · {todo.author?.name ?? "Former member"}
-      </label>
-    </li>
-  );
-});
-
-export function Todos({ projectId }: { projectId: string }) {
-  const todos = useLive(() => {
-    return db.todo.where({ projectId }).orderBy("createdAt", "desc").limit(50).all;
-  });
-
-  return (
-    <ul>
-      {todos.map((todo) => {
-        return <TodoRow key={todo.id} todo={todo} />;
-      })}
-    </ul>
-  );
-}
-```
-
-`useLive` tracks only what its function reads: here, which todos are in the list. `live()` tracks the title, checkbox and author inside each row. See [Reactivity](/docs/client/reactivity).
-
-```ts
-// writes: on screen at once, then confirmed by the server
-await todo.update({ title: "Ship it" }).confirmed;
-```
-
-Comments aren't eager, so the first read of `todo.comments` loads that todo's comments. Until they arrive, `todo.comments.status` is `"loading"`; see [Reading data](/docs/client/queries#lazy-models-load-when-read).
-
-On sign-out, call `await db.$clear()` to delete the local data and unsent changes, so the next person on a shared computer doesn't see them.
-
-**More than a small list?** `limit(50)` above limits what's shown, not what downloads. For large projects, change `Todo` to `load: "lazy"`, add `query: { fields: { projectId: ["is"] }, maxLimit: 50 }` to `todoRules`, and use [a server query](/docs/client/queries#server-queries-rows-that-arent-on-the-device) in a `live` component:
-
-```tsx
 import { live } from "@clientdb/react";
 import { db } from "@/sync/db";
 
-export const ProjectPage = live(({ projectId }: { projectId: string }) => {
-  const page = db.todo.query({ where: { projectId }, orderBy: ["createdAt", "desc"], limit: 50 });
-  if (page.status === "loading") return <p>Loading todos…</p>;
-  if (page.status === "complete" && page.isEmpty) return <p>No todos yet.</p>;
+export const Todos = live(({ projectId }: { projectId: string }) => {
+  const tasks = db.todo.where({ projectId });
   return (
-    <section>
-      {page.all.map((todo) => <p key={todo.id}>{todo.title}</p>)}
-      {page.status === "partial" && <p>Showing saved results.</p>}
-      {page.hasMore && <button onClick={() => void page.loadMore()}>More</button>}
-    </section>
+    <ul>
+      {tasks.all.map((task) => {
+        return (
+          <li key={task.id}>
+            <label>
+              <input
+                type="checkbox"
+                checked={task.done}
+                onChange={(event) => {
+                  task.update({ done: event.target.checked });
+                }}
+              />
+              {task.title} · {task.author?.name ?? "Former member"}
+            </label>
+          </li>
+        );
+      })}
+    </ul>
   );
 });
 ```
 
-## What you have now
+## Remove Bob from the project
 
-- When someone opens your app, their browser downloads the data they may see and saves it. The next visit starts from that copy, even offline, and fetches only what changed.
-- Reads come from that copy, so your components render immediately.
-- Writes show up at once and are checked against your permissions on your server before they're saved.
-- Changes your server makes with Prisma or SQL reach browsers too, with no extra code: the engine's triggers capture them.
-- When someone's access changes (promoted, removed from a project), the right data appears on or disappears from their devices.
+Delete Bob's membership in Postgres through your normal admin code. After the next sync, Bob no longer sees the project. If they share no other project, Alice still sees Bob's task, now credited to **Former member**. The app didn't have to find and clear every screen showing Bob's name.
 
-## Check it works: the two-browser test
+The source checkout includes a [relation notification fix](/docs/versions) not in npm 0.9.2. On that release, a component that reads only the author relation can need another render to show the new value.
 
-1. Sign in as one user in your normal browser and as a teammate in a private window.
-2. Open the same project in both.
-3. Tick a shared todo in one window. It changes there immediately, and in the other window on its next sync (switch to it: syncing on focus is on by default).
-4. Remove the teammate from the project in your database (Prisma Studio, psql or your admin UI). Their window loses the project's data on its next sync.
-
-Next: write the rules for the rest of your models with the [permission recipes](/docs/guides/permission-recipes), or learn [how React components stay up to date](/docs/client/reactivity).
+Before shipping, [display refused edits](/docs/reference/errors) and [test the rules with two viewers](/docs/guides/testing). If you're using a different HTTP framework, keep the schema and rules and [change the route](/docs/transports/http).

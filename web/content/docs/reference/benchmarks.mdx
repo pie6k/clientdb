@@ -1,144 +1,80 @@
 ---
-title: "Benchmarks"
-description: "Scale, server, socket-free, trigger, read-path, lazy, Prisma and client numbers: single machine, local Postgres 16, Node 22."
+navTitle: "Benchmarks"
+title: Benchmark your app
+description: Measure startup, edits and sync on real devices, then use the clientdb benchmark suite to isolate costs and compare releases.
 ---
 
-Everything runs on one machine with no network latency, so the numbers measure engine and database work, not the network. Unless noted they were measured on one 4-core VM (16 GB, Node 22, Postgres 16 on the same machine, `shared_buffers` 2 GB, `random_page_cost` 1.1, `synchronous_commit` and `fsync` on). Throughput is bounded by the single local Postgres; latency tails vary by more than ±10% between runs near saturation.
+Alice checks off a todo. How long until the checkmark appears? How long until the server confirms it? How long until Bob sees it on his checklist? A fast answer to the first question tells you little about the other two.
 
-## At scale: Prisma writes fanned out to thousands of clients
+Measure those moments separately in your app. Use the repository benchmarks to investigate whichever part is slow.
 
-`CLIENTDB_TEST_PG=… yarn bench:scale` (`bench/scale/`, described in `bench/README.md`): an issue tracker in Prisma-managed tables with a `defineRule` membership rule (a viewer reads the teams it belongs to; every user is in two of 200 teams). Writers (55% issue updates, 30% new comments, 10% new issues, 5% both in one transaction) go through Prisma Client at a fixed rate; the sync server runs `engine.start()`; simulated clients speak the wire protocol from separate processes, and 20 real clients with full replicas confirm the simulated latencies (p50 / p95 / p99 2.0 / 3.5 / 4.5 ms at 300 writes/s). **Commit → visible** is from the writer's commit to the client receiving the change, on loopback. 10,000 users, 130,000 rows, ~1,400 rows per viewer.
+## Measure what Alice and Bob see
 
-| Write rate, 1,000 WebSocket clients | Commit → visible p50 / p95 / p99 | Server CPU | Postgres CPU |
-|---|---|---|---|
-| 50 writes/s | 2.9 / 4.8 / 5.6 ms | 9% | 11% |
-| 300 writes/s | 2.0 / 3.5 / 5.5 ms | 28% | 49% |
-| 1,000 writes/s | 3.2 / 5.2 / 8.4 ms | 53% | 80% |
-| 2,000 writes/s | 4.8–5.1 / 7.0–8.4 / 10.6–15.3 ms | 53% | 102% |
-| 3,000 writes/s | 8.6 / 21.9 / 49–203 ms | 63% | 115% |
-| 4,000 writes/s | 10.5–11.6 / 20.4–29.9 / 34.3–47.5 ms | 58% | 134% |
-| 5,000 writes/s | 48.5 / 374 / 481 ms | 64% | 163% |
+Use two browser profiles signed in as different `user` rows. Give both a `member` row for the same `project`. Include private projects too, so you can tell how much data each viewer actually receives.
 
-CPU is in percent of one core. Writers sustain 5,000 Prisma writes/s (write p50 2.8 ms); above about 4,000 writes/s the single draining process is the limit.
+| Test | Start and stop | Record alongside the time |
+| --- | --- | --- |
+| First visit | Open a fresh profile and stop when the first useful checklist is painted. Mark `db.$ready()` separately. | Rows and bytes in the first download, follow-up requests for lazy data, browser heap and time spent rendering. |
+| Return visit | Reopen with [local storage](/docs/storage) populated. Time the first usable list and the first successful sync separately. | Cache size, changes since the last visit and whether the list was initially stale. |
+| Local edit | From Alice's click to the painted checkmark and updated count. | Main-thread work and how many components rerendered. |
+| Confirmation | From the same click until the update handle's `confirmed` promise resolves. | Rejections and retries, counted separately from successful writes. |
+| Delivery | From Alice's edit to the new value appearing for Bob. Use a common clock, such as one test runner observing both browsers. | Whether Bob used normal HTTP polling, an explicit `db.$sync()` or a live connection. A forced pull skips the usual wait. |
+| Access change | Remove Bob's membership and time how long the connected client takes to remove the project and its todos. Restore access and time when they're usable again. | Rows affected, extra requests and whether private data stayed hidden. |
 
-| Connected clients, 300 writes/s | Commit → visible p50 / p99 | Server CPU |
-|---|---|---|
-| 1,000 WebSocket | 2.2 / 7.3 ms | 37% |
-| 10,000 WebSocket | 2.9–3.6 / 8.5–11.1 ms | 54–64% |
-| 20,000 WebSocket (one process) | 5.6–15.4 / 17–49 ms | 81–91% |
-| 5,000 polling over HTTP every 5 s | 2.6 / 5.0 s | 56% |
-| 10,000 polling every 5 s | 2.6 / 5.0 s | 77% |
+Repeat on a slower device and a realistic network. Test a reconnect with queued edits as well as an idle connection. Record median and slow-tail times, sample counts and failures. Don't mix a fresh download with a cached start in a single average.
 
-One server process handles 20,000 WebSockets and about 60,000 deliveries/s (heap about 650 MB, RSS about 800 MB at 20,000); above that, run several (they follow the log via `LISTEN`).
+### Change one dimension at a time
 
-| Other | Result |
-|---|---|
-| 1,000 clients bootstrapping at once (~1,300 rows each) | 5.8 s, peak server RSS 262 MB |
-| One bootstrap, warm database | 60–70 ms |
-| Setting up an existing database (`engine.setup()`, 130,000 rows) | 0.03 s: nothing to adopt |
+First add projects neither viewer can read. Then hold total rows steady and give Alice one much larger checklist. Finally, add more members watching the same edits. These runs separate database size, rows per viewer and the number of recipients per write. They call for different fixes: a better database index, a smaller first download or more delivery capacity.
 
-## Capture triggers
+## Reproduce a focused benchmark
 
-`CLIENTDB_TEST_PG=… yarn bench:triggers` (`bench/triggerCost.ts`): a Screen Studio-shaped `ActiveDevice` upsert (90% updates, 10% inserts) on 20,000 users, licence keys and 60,000 devices.
+Run from the repository root with Node 22 or newer and the Yarn version pinned by the checkout. The first command after installation needs no database.
 
-| Mode | Concurrent upserts/s (16 connections) | p50 / p99 | Postgres CPU per write | WAL per write | Single upsert p50 |
-|---|---|---|---|---|---|
-| No triggers | 29,422 | 0.51 / 1.44 ms | 0.082 ms | 370 B | 0.109 ms |
-| Capture triggers, nothing draining | 15,164–16,563 | 0.91–1.00 / 2.04–2.17 ms | 0.17–0.19 ms | 650 B | 0.16–0.17 ms |
-| Triggers and the engine draining | 10,500–10,766 | 1.25 / 4.48 ms | 0.21 ms | 1,751 B | 0.25 ms |
-
-One statement changing 10,000 rows is logged as one invalidation: 111–119 ms for the statement, delivered 4 ms later, with 390 bytes of WAL per row.
-
-## Read path
-
-`CLIENTDB_TEST_PG=… yarn bench:reads` (`bench/readPath.ts`), in process, on 100,000 users and licence keys and 300,000 devices; each answer includes the parents its rows need. p50 / p99 over 2,000 random viewers:
-
-| Read | Result |
-|---|---|
-| A customer's devices of one licence key (lazy load) | 1.02 / 2.63 ms |
-| A customer's `load: "all"` bootstrap | 1.12 / 2.70 ms |
-| Staff: one licence key by id (lazy load) | 0.34 / 1.10 ms |
-
-## Lazy clients
-
-`CLIENTDB_TEST_PG=… yarn bench:lazy`: a lazy staff client holding one customer, while 300 writes go to 300 customers it never loaded (2,000 customers, each with a subscription and three payments).
-
-| | With interest (default for lazy clients) | Without |
-|---|---|---|
-| Pull after the 300 writes to unloaded customers | 370 B down | 58,792 B down |
-| Idle pull, request size at 100 / 905 / 9,100 held rows | 314 / 315 / 316 B | 276 B |
-
-The first pull after loading many rows sends their addresses once (7 KB for 100 rows, 594 KB for 9,100); later pulls name the set by hash.
-
-## Server
-
-`CLIENTDB_TEST_PG=… yarn bench:server`: the issues example with 20,000 visible and 5,000 hidden issues in one team. One admin and one member client are connected in process.
-
-| Metric | Result |
-|---|---|
-| Seeding through the engine (500 rows/tx) | 4,900–5,440 rows/s |
-| Bootstrap in process, admin (25,000 issues) / member (20,000) | 387–551 / 275–404 ms |
-| HTTP NDJSON bootstrap into a client, admin: cold / warm snapshot cache | 209–284 / 127–162 ms |
-| Write latency (permission checks + write + capture), p50 / p99 | 1.02–1.09 / 2.69–2.89 ms |
-| Commit → visible on another client, p50 / p99 | 2.23–2.45 / 5.88–6.24 ms |
-| Throughput, background drain, 16 concurrent writers: committed / delivered | 2,782–3,477 / 2,762–3,438 tx/s |
-| Catch-up after 1,000 changes offline (reconnect) | 8.1–12.2 ms |
-| Promote → all 5,000 hidden issues usable on the member's client | 60–90 ms |
-| Demote → hidden issues evicted | 29–37 ms |
-| Hide one issue → move-out on the member's client | 4.3–4.8 ms |
-| Hide an issue with 2,000 comments | 0.7–1.1 ms |
-
-## Socket-free mode
-
-No `engine.start()`, draining inline in requests. Measured through the fetch-standard handler (the same code the Next.js route handlers use).
-
-| Metric | Result |
-|---|---|
-| One transaction through `engine.push` incl. inline draining, p50 / p99 | 2.27–2.47 / 4.3–9.5 ms |
-| Pull with nothing new, p50 / p99 | 1.16–1.35 / 2.98–3.66 ms |
-| Transaction + pull in one `/pull` request, p50 / p99 | 3.65–3.92 / 5.5–11.7 ms |
-| Pull after 1,000 changes (compacted, streamed) | 77–178 ms, 214 KB (one first pull; `bench:serverless`, median of five on 2,000 issues: 11.5–12.8 ms, 215 KB) |
-| Throughput, 8 concurrent serverless instances | 850–1,110 tx/s (1,030–1,100 on single-row pushes, `bench:serverless`) |
-
-Inline drains from many instances serialize on a transaction-scoped advisory lock, which caps throughput below the background drain.
-
-## Prisma-managed tables
-
-`yarn bench:prisma`: ShareKit's schema and permissions on engine-owned tables vs Prisma's tables; 10,000 uploads with one file each in one team.
-
-| Metric | Engine-owned tables | Prisma-managed tables |
-|---|---|---|
-| Bootstrap of a team member (20,000 rows), in process | 408 ms | 391 ms |
-| Client update, confirmed, p50 / p99 | 3.06 / 5.67 ms | 2.96 / 8.38 ms |
-| Client create until the replica is idle, p50 | 23 ms | 22 ms |
-| Setting up the database (`engine.setup()`) | n/a | 44 ms |
-| App write with Prisma, p50 (captured by the trigger) | n/a | 1.22 ms |
-
-## Client
-
-`yarn bench` (Node 22, `--expose-gc`). 100 owners and N dogs with 4 fields, indexed by `ownerId`. Numbers for the previous MobX-based core in parentheses.
-
-| Backend | Rows | Ingest µs/row | Create µs/row | Heap B/row | First indexed query ms | 100 indexed queries ms | Observed field write µs |
-|---|---|---|---|---|---|---|---|
-| signals | 10,000 | 0.81 | 9.39 (30.98) | 209 (8,531) | 3.89 (18.8) | 1.25 (22.9) | 12.1 |
-| signals | 50,000 | 0.50 | 9.25 (30.47) | 193 (8,517) | 0.09 (116.8) | 7.35 (372.8) | 10.8 |
-| signals | 100,000 | 0.88 | 10.05 (26.61) | 193 (4,321) | 0.15 (236.5) | 12.2 (1,499.5) | 16.1 |
-| mobx | 10,000 | 0.50 | 10.99 (30.98) | 203 (8,531) | 0.08 (18.8) | 5.32 (22.9) | 11.2 |
-| mobx | 50,000 | 0.73 | 10.45 (30.47) | 193 (8,517) | 0.21 (116.8) | 11.4 (372.8) | 10.9 |
-| mobx | 100,000 | 1.07 | 10.92 (26.61) | 193 (4,321) | 0.21 (236.5) | 16.4 (1,499.5) | 23.8 |
-
-- **Ingest** is the bootstrap path: rows as arrays, no entity objects.
-- **Create** is an optimistic local create: a transaction, an outbox entry and an undo record per call.
-- **Observed field write** is one assignment while an effect watches the field and a filtered collection. The new value still doesn't match the filter, so this measures notification and a filter check, not insertion into a sorted list.
-
-## Running them
-
-```bash
-yarn bench                                    # client
-CLIENTDB_TEST_PG=postgres://… yarn bench:server
-CLIENTDB_TEST_PG=postgres://… yarn bench:prisma
-CLIENTDB_TEST_PG=postgres://… yarn bench:triggers   # MODES=none,capture,engine
-CLIENTDB_TEST_PG=postgres://… yarn bench:reads
-CLIENTDB_TEST_PG=postgres://… yarn bench:lazy       # INTEREST=0 turns interest off
-CLIENTDB_TEST_PG=postgres://… yarn bench:scale      # DATASET=1m|10m|wide, SUITES=rate,clients,poll,bootstrap,full
+```sh
+yarn install --immutable
+NS=10000 yarn bench
 ```
+
+For the remaining commands, use a **disposable, isolated Postgres instance**. The runners create and drop databases. Some call `CHECKPOINT` or reset cluster-wide statement statistics. Use a direct connection with permission to create databases, never a production or shared development server. Remove any inherited `DIRECT_URL` so a migration can't select another target. This example assumes local Postgres accepts your current user.
+
+```sh
+unset DIRECT_URL
+export CLIENTDB_TEST_PG='postgresql://localhost:5432/postgres'
+yarn workspace @clientdb/prisma generate
+VISIBLE=2000 HIDDEN=500 RUNS=5 yarn bench:access
+```
+
+Generation supplies the fixtures for `bench:prisma` and `bench:scale`. The fixtures are synthetic; the commands don't load your app's schema or measure its sign-in or rendering code.
+
+| Command | What it measures |
+| --- | --- |
+| `yarn bench` | In-memory ingest, optimistic creates, retained heap, first entity access, indexed reads and observed writes with built-in signals and MobX. No database or browser. |
+| `yarn bench:server` | Seeding, initial loads by role, mutation and delivery latency, concurrent writes, catch-up, access changes, local HTTP downloads and inline processing. |
+| `yarn bench:access` | Repeated grants, revocations and hiding one row, timed until the receiving client's data changes. |
+| `yarn bench:serverless` | Concurrent engine instances sharing one pool, with changes processed inside requests, then a pull after 1,000 changes. No cloud cold starts or network hops. |
+| `yarn bench:prisma` | Engine-owned versus Prisma-managed tables: setup and seeding paths, initial load, updates, creates and direct Prisma transactions with capture enabled. |
+| `yarn bench:lazy` | Pull request and response bytes when writes affect loaded versus unloaded rows. Compare with `INTEREST=0` to omit the client's list of data it follows. |
+| `yarn bench:reads` | In-process database reads by relation and ID versus downloading everything one viewer can read. Excludes inline change processing. |
+| `yarn bench:triggers` | Sequential, concurrent and bulk writes without triggers, with capture alone and with the engine processing changes. Includes Postgres CPU and write-ahead log volume. |
+| `yarn bench:scale` | Separate local processes for Prisma writers, sync servers and clients. Vary write rate, audience, polling and simultaneous first downloads. |
+
+## Read a scale run
+
+Use a quiet Linux host with local Postgres visible in `/proc` for scale and trigger measurements. The trigger runner needs `CHECKPOINT` privileges. For scale, if `pg_stat_statements` is available, configure it for use and allow the benchmark role to reset it.
+
+```sh
+DATASET=100k SUITES=rate BASE_CLIENTS=100 RATES=10,30,60 LABEL=check yarn bench:scale
+```
+
+This holds simulated WebSocket clients steady and increases the scheduled write rate. `clients` varies socket count at a fixed write rate. `poll` uses periodic HTTP pulls. `bootstrap` starts many full downloads during writes. `full` compares simulated packet receipt with values readable from real in-memory clients. Neither measures a browser paint.
+
+The `100k`, `1m` and `10m` presets grow the database while keeping the active audience and initial rows per viewer roughly constant. `wide` increases both rows per viewer and recipients per write. Use the reported counts, not the preset name, for the size of the dataset.
+
+Compare achieved writes per second with the target before reading latency. Check skipped and failed writes, connected clients, errors, pool waits and CPU. A low latency at half the requested rate isn't a pass. Polls can combine successive edits to the same row, so a count of individual updates isn't a correctness check for polling.
+
+## Compare a release with a branch
+
+Run the same workload in separate checkouts of the release tag and the branch commit. Install each lockfile and regenerate its fixtures. Match the hardware, database settings, dataset, transport, warm-up and measurement windows. Check that both runners time the same events. If the workload changed, use one compatible harness for both or report them separately.
+
+Save each run's output before repeating it. Label scale runs and keep the exact command, revision and settings. The scripts run workspace source, not whichever version was last published. The parenthesized legacy figures in `yarn bench` are a stored comparison, not a fresh run of the previous release. Verify any improvement in the original two-browser test before changing production settings.

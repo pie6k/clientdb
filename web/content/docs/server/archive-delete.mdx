@@ -1,140 +1,45 @@
 ---
-title: "Archive vs hard delete"
-description: "Archive hides a row everywhere and keeps it, reversibly, until retention deletes it; hard delete removes the row and the rows that cascade from it, and can still be undone."
+navTitle: "Archive and delete"
+title: "Archive or delete a project"
+description: "Choose between hiding a row, restoring it later and removing an entire tree of related data."
 ---
 
-In the todo app, finishing a project shouldn't destroy it: people may want it back. Deleting a single todo, on the other hand, should simply remove it. clientdb supports both.
+If a user expects a trash folder, archive the project. If the row must leave Postgres, delete it. Both operations require server permission. Neither is a way to revoke a particular member's access: change the membership for that.
 
-## Archive
+## Keep a recoverable project
 
-Archiving hides a row on every device and keeps it in the database. Mark the model archivable; it gets two fields, `archivedAt` and `archivedBy`.
+Enable `archivable: true` on the model. On Prisma-managed tables provide nullable `archivedAt` and `archivedBy` columns as described in the [Prisma options](/docs/reference/prisma).
 
-With Prisma, add the two columns to the model and set `archivable` in `fromPrisma`:
+```ts
+import { db } from "@/sync/db";
 
-```prisma title="prisma/schema.prisma"
-model Project {
-  id         String    @id @default(uuid())
-  name       String
-  inviteCode String    @unique
-  archivedAt DateTime? @db.Timestamptz(3)
-  archivedBy String?
-  members    Member[]
-  todos      Todo[]
+export function archiveProject(id: string) {
+  const project = db.project.get(id);
+  if (!project || project.isArchived) return;
+  return project.archive().confirmed;
 }
 ```
 
-```ts title="src/sync/schema.ts"
-import { fromPrisma } from "@clientdb/prisma";
-import { prismaModels } from "../generated/clientdb";
+Normal collections hide archived rows. Use `db.project.archived` for a trash view and `db.project.get(id)` to find a particular row, including an archived one. Call `project.unarchive()` to restore a directly archived project. A child hidden through its owner needs the owner restored.
 
-export const schema = fromPrisma(prismaModels, {
-  omit: { User: ["passwordHash"] },
-  models: {
-    User: { load: "eager" },
-    Project: { load: "eager", archivable: true },
-    Member: { load: "eager" },
-    Todo: { load: "eager" },
-  },
-});
-export type Schema = typeof schema;
-```
+## Decide how long trash lasts
 
-A model without both columns is a type error that names them. In a [TypeScript schema](/docs/schema), pass `{ archivable: true }` to `model()`, which adds the fields itself.
+Archived rows stay in Postgres by default. Set `retention.archived`, for example `"30d"`, and [run pruning](/docs/server/postgres) to delete older archived rows. Check `archivedKept` in the result: a restricting relation can prevent deletion. Once physically deleted, `unarchive()` can't bring the row back.
 
-Who may archive is the `archive` rule, for archiving and unarchiving alike:
+## Delete with or without undo
 
-```ts title="src/sync/permissions/project.ts"
-import { defineModelRules, defineRule } from "@clientdb/server";
-import { schema } from "../schema";
+Review each [relation's delete policy](/docs/reference/schema). A cascade can delete tasks that aren't on this device. A plain `project.delete()` applies locally at once; check `undoable` and `unloadedDescendants` on the result before offering undo.
 
-export const isMember = defineRule(schema, "project", (project, $) => {
-  return project.members.some((member) => {
-    return member.userId.is($.viewer.id);
-  });
-});
+```ts
+import { db } from "@/sync/db";
 
-export const isAdmin = defineRule(schema, "project", (project, $) => {
-  return project.members.some((member) => {
-    return $.and(member.userId.is($.viewer.id), member.role.is("admin"));
-  });
-});
-
-export const projectRules = defineModelRules(schema, "project", {
-  read: (project) => {
-    return isMember(project);
-  },
-  archive: {
-    when: (project) => {
-      return isAdmin(project);
-    },
-  },
-});
-```
-
-On the device:
-
-```tsx title="src/app/projects/ArchiveButton.tsx"
-"use client";
-import type { Project } from "@/sync/db";
-
-export function ArchiveButton({ project }: { project: Project }) {
-  if (project.isArchived) {
-    return <button onClick={() => project.unarchive()}>Restore</button>;
-  }
-  return <button onClick={() => project.archive()}>Archive</button>;
+export async function removeProject(id: string) {
+  const project = db.project.get(id);
+  if (!project) return;
+  const result = await project.delete({ ensureUndoable: true });
+  await result.handle.confirmed;
+  return result.undoable;
 }
 ```
 
-- Default collections hide archived rows: `db.project.all` leaves them out, `db.project.archived.all` lists only them, `db.project.includeArchived().all` both.
-- Archived rows keep syncing, so "Restore" works on every device. A row counts as archived while any row it cascades from (`onDelete: Cascade` in `schema.prisma`, `onDelete: "cascade"` in a TypeScript schema) is, so a project's todos and their comments are hidden with it.
-- `archivedBy` is the id of the user who archived the row, and `archivedAt` the server's time; the server sets both from the session and its own clock, whatever the device sent, so retention can't be tricked into deleting a row early. A device that creates or restores a row already archived needs the `archive` rule as well as `create`.
-- Archiving is undoable like any change, and Prisma writes to `archivedAt` sync like any other column.
-
-### Deleting archived rows after a while
-
-Archived rows are kept until `retention.archived` on the engine deletes them:
-
-```ts title="src/sync/engine.ts"
-import { createEngine } from "@clientdb/server";
-import { permissions } from "./permissions";
-
-export const engine = createEngine({
-  permissions,
-  retention: { log: "30d", archived: "90d" },
-});
-```
-
-`engine.prune()` (and `npx clientdb migrate`, after migrating) then deletes rows archived more than 90 days ago, with the rows that cascade from them, and the deletes sync to every device. A row that a `restrict` relation still points at stays, and is counted in `archivedKept`. See [Retention](/docs/server/engine#retention) for running it on a schedule.
-
-## Hard delete
-
-```ts
-const { undoable, unloadedDescendants } = todo.delete();
-```
-
-A hard delete:
-
-- removes the row;
-- deletes the rows whose relation to it says `onDelete: "cascade"` (`onDelete: Cascade` in `schema.prisma`), and theirs in turn;
-- sets nullable references with `onDelete: "setNull"` to null;
-- fails with `Conflict` while a `restrict` relation points at the row.
-
-On every device that held the row, the delete removes it and its cascading children and leaves a tombstone, so a late update can't bring it back.
-
-### Undoing a delete
-
-Undo restores the row and its cascading children with their original ids, and points the references that were set to null back at it. It is only complete if all of them were on this device: comments are lazy, so a todo's comments may not be. `delete()` reports this as `undoable` and `unloadedDescendants`. Pass `ensureUndoable` to fetch what's missing first, in one request; the row then disappears after that round trip instead of at once:
-
-```ts
-const { undoable } = await todo.delete({ ensureUndoable: true }); // undoable: true
-```
-
-## Which one to use
-
-| | Archive | Hard delete |
-|---|---|---|
-| Row stays in the database | yes, until `retention.archived` | no |
-| Still syncs | yes, hidden by default | no |
-| Cascading children | count as archived | deleted |
-| Undo | always | complete when the children were on the device |
-| Permission rule | `archive` | `delete` |
+`ensureUndoable` waits to load missing cascading descendants **before** the local delete. It can require a network request. It doesn't bypass a restriction or guarantee the server accepts a later undo. Use [transactions and undo](/docs/client/mutations) to handle the result.

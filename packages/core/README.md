@@ -1,34 +1,60 @@
 # @clientdb/core
 
-The platform-neutral core of [clientdb](https://clientdb.com): the protocol types and the replica that keeps a device's copy of the data, its pending changes and its undo history. [`@clientdb/client`](../client) builds on it, and the [Swift client](../../swift) implements the same rules.
+The platform-neutral part of [clientdb](https://clientdb.com/docs). `Replica` combines server-confirmed rows with pending local edits and reports what changed. The package also exports the wire types shared by the server and client.
 
-Apps don't use this package directly; use [`@clientdb/client`](../client) instead. It's for people building a new client or checking one against the spec.
+Use `@clientdb/client` for an application: it handles networking, local storage and the typed database API. Use `@clientdb/core` when building a client adapter, testing replica behavior or implementing a transport.
 
-## Install
+`npm install @clientdb/core @clientdb/schema`
 
-```bash
-npm install @clientdb/core
-```
+## See a rejected edit roll back
 
-## Example
-
-Check an implementation against the conformance vectors in [`spec/vectors`](../../spec/vectors):
+This in-memory example creates a todo locally, then feeds the replica a refusal as if the viewer had lost permission while offline. It doesn't need a database or network.
 
 ```ts
-// test/conformance.test.ts
-import { readFileSync } from "node:fs";
-import { checkVector, type Vector } from "@clientdb/core";
-import { schemaFromIR, type SchemaIR } from "@clientdb/schema";
+import { Replica } from "@clientdb/core";
+import { schema } from "@/sync/schema";
 
-const vector = JSON.parse(readFileSync("spec/vectors/delete-cascade.json", "utf8")) as Vector;
-const schemaIR = JSON.parse(readFileSync(`spec/schemas/${vector.schema}`, "utf8")) as SchemaIR;
+const replica = new Replica(schema, { clientId: "checklist-device" });
+replica.commit("add-review", [
+  {
+    type: "create",
+    model: "todo",
+    id: "review",
+    data: {
+      title: "Review the checklist",
+      done: false,
+      projectId: "launch",
+      authorId: "maya",
+    },
+  },
+]);
 
-const mismatch = checkVector(schemaFromIR(schemaIR), vector);
-// null when every step matches, otherwise the first step whose observation differs
+const optimistic = replica.take();
+console.log(optimistic.rows.length, replica.outbox().length); // 1, 1
+
+replica.receive({
+  syncId: null,
+  actions: [],
+  rejected: [{
+    clientTransactionId: "add-review",
+    code: "Forbidden",
+    message: "You can no longer add todos to this project.",
+  }],
+});
+
+const reconciled = replica.take();
+console.log(reconciled.settled[0]?.rejection?.code); // Forbidden
+console.log(replica.get("todo", "review")); // undefined
 ```
 
-The semantics are written down in [`spec/replica.md`](../../spec/replica.md) and [`spec/protocol.md`](../../spec/protocol.md).
+`commit` applies a local transaction. It doesn't contact a server or grant permission. `outbox()` lists pending transactions in order. `take()` returns changes since the previous call, so pass that result to every consumer before calling it again.
 
-## License
+## Connect a replica
 
-Apache-2.0. See [LICENSE](LICENSE).
+- During bootstrap, use `setAccess` for tokens and the plan, then `ingest` for row batches. `ingest` takes ownership of the arrays. Apply the position only after the stream completes.
+- Before sending new transactions, call `stampBases()` with a sync position already established. Persist pending transactions separately from the confirmed rows in `ChangeSet.persist`.
+- Pass `SyncPacket` values to `receive`. Handle `ChangeSet.requests` with `answer(id, result)` or `retry(id)`, and relay new interest and replay requests to the transport.
+
+See the [sync protocol](https://clientdb.com/docs/reference/protocol) for message types, checkpoints and retry rules, or [how sync works](https://clientdb.com/docs/how-it-works) for the application-level flow.
+
+License: Apache-2.0.

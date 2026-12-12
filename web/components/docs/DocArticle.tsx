@@ -81,7 +81,7 @@ function CopyPage({ markdown }: { markdown: string }) {
       }}
     >
       {copied ? <CheckIcon /> : <CopyIcon />}
-      {copied ? "Copied" : "Copy page as Markdown"}
+      {copied ? "Copied" : "Copy Markdown"}
     </Button>
   );
 }
@@ -127,7 +127,11 @@ const Layout = styled.div`
 const Article = styled.article`
   min-width: 0;
   max-width: ${theme.container.prose};
+  overflow-wrap: anywhere;
   padding-block: ${theme.size(10)} ${theme.size(16)};
+  ${theme.media.belowLg} {
+    padding-top: ${theme.size(5)};
+  }
 `;
 
 const Header = styled.header`
@@ -148,7 +152,8 @@ const Eyebrow = styled.p`
 
 const Title = styled.h1`
   ${theme.type.display.balance}
-  font-size: clamp(1.875rem, 4vw, 2.25rem);
+  font-size: clamp(2rem, 4vw, 2.6rem);
+  letter-spacing: -0.048em;
 `;
 
 const Description = styled.p`
@@ -168,7 +173,14 @@ const Prose = styled.div`
   & h2,
   & h3 {
     position: relative;
-    scroll-margin-top: calc(${HEADER_HEIGHT} + ${theme.size(6)});
+  }
+  & h2, & h3, & .previous-heading {
+    scroll-margin-top: ${theme.size(10)};
+  }
+  & .previous-heading {
+    position: absolute;
+    top: 0;
+    left: 0;
   }
   & h2 {
     ${theme.type.title.tracking("tight")}
@@ -249,6 +261,42 @@ const Prose = styled.div`
   & [data-slot="code-frame"] {
     margin-block: ${theme.size(6)};
   }
+  & [data-has-title] span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    direction: rtl;
+  }
+
+  & .data-flow {
+    display: grid;
+    grid-template-columns: 1fr 11% 1fr 11% 1fr;
+    align-items: start;
+    text-align: center;
+    padding-block: ${theme.size(5)};
+    ${theme.color.brandTint.asBg}
+    border-radius: ${theme.radius.lg};
+    border: 1px solid ${theme.color.brand.alpha(15)};
+    font-size: clamp(.75rem, 2vw, .93rem);
+    line-height: 1.5;
+  }
+  & .data-flow span {
+    display: block;
+    ${theme.color.textSecondary.asColor}
+    font-size: .88em;
+  }
+  & .data-flow svg {
+    display: block;
+    width: 100%;
+    height: clamp(3rem, 13vw, 4rem);
+    margin-bottom: ${theme.size(2)};
+    stroke: ${theme.color.brand};
+    stroke-linejoin: round;
+    stroke-linecap: round;
+    fill: none;
+  }
+  & .data-flow .ink { fill: ${theme.color.brand}; }
+  & .data-flow .surface { fill: ${theme.color.canvas}; }
 `;
 
 const Footer = styled.footer`

@@ -1,82 +1,62 @@
 ---
-title: "Deploying on Vercel and Neon"
 navTitle: "Vercel and Neon"
-description: "A serverless deployment with no background process: connection strings, the release step, and what to watch."
+title: Deploy to Vercel and Neon
+description: Serve sync from a Next.js route, install capture triggers on Neon, and keep preview deployments separate from production.
 ---
 
-With HTTP sync (the client's default), clientdb runs entirely in Next.js route handlers, so a standard Vercel deployment with a Neon database is enough. No worker, no WebSocket server, nothing to configure in Neon.
+Start with HTTP. When Alice checks off a todo, her browser shows the edit immediately and sends it to a Next.js route on Vercel. That route writes to Neon. Bob sees the change the next time his browser asks for updates. You don't need a process running between requests.
 
-## Connection strings
+## Put the sync route beside the app
 
-| Variable | Neon URL | Used by |
-|---|---|---|
-| `DATABASE_URL` | pooled (`-pooler` host) | the engine in route handlers |
-| `DIRECT_URL` | direct | `engine.migrate()` and `prisma migrate deploy` (Prisma's `directUrl`) |
+Follow the [Next.js setup](/docs/quick-start) to export one engine from a server module, for example `src/sync/engine.ts`. Import it at module scope in `app/api/sync/[...path]/route.ts` and export `GET` and `POST` from `clientdbHandler` in `@clientdb/server/next`. Use the Node.js runtime for `pg`. Verify the app's existing [sign-in cookie](/docs/server/auth) in `session(request)`.
 
-Request-time locks are transaction-scoped, so the pooled URL (PgBouncer in transaction mode) works for every request. `engine.migrate()` takes a session advisory lock, so it uses `DIRECT_URL`, and refuses a pooled URL. The engine reads both variables itself:
+Keep the client's default `/api/sync` URL and leave `live` off. Leave `inlineSequencing` on. Postgres triggers record changes in the same transaction as the write, including writes made directly through Prisma or SQL. The handler turns committed changes into updates after pushes and before reads. Without traffic, changes can wait for the next request.
 
-```ts title="src/sync/engine.ts"
-import { createEngine } from "@clientdb/server";
-import { permissions } from "./permissions";
+## Give each environment its own database
 
-export const engine = createEngine({
-  permissions,
-  retention: { log: "30d" }, // without it the sync log grows forever
-});
+Create a Neon branch for production and a separate branch or database for each preview. Start previews with test data. A branch copied from production can contain private rows as well as sync history. Don't give preview builds production credentials.
+
+For each environment, copy both connection strings for the **same branch and database**. Keep their TLS settings and store them as server secrets, never as `NEXT_PUBLIC_` variables.
+
+| Where | Connection | Why |
+| --- | --- | --- |
+| Vercel functions | Pooled Neon URL, with `-pooler` in the host, as `DATABASE_URL` | Short requests can share database connections. |
+| Release job | Direct Neon URL as `DIRECT_URL` and, for the job, `DATABASE_URL` | Setup and migrations take locks that must stay on one database session. |
+| Optional long-running live server | Direct URL as its engine's `database` or `DATABASE_URL` | `engine.start()` holds a session lock and listens for Postgres notifications. |
+
+Scope Vercel's Production and Preview variables separately. Check the target again in the release job. One database records one active schema and set of rules. Running preview setup against production can make the production sync route refuse requests.
+
+## Install the triggers at release time
+
+Use `setup: "verify"` on the deployed engine so requests check the installation without changing it. The default, `"auto"`, can run setup on first use. That's a poor fit for a pooled connection or a runtime role without permission to change tables.
+
+1. If you use Prisma, run `prisma generate` before building the app and before importing the engine in the release job. Apply your app's table migrations to the target database before installing triggers on those tables. For engine-owned tables, include the required schema migrations with the engine.
+2. Give the release role permission to create the `clientdb` schema and functions and to install and replace triggers on the model tables. Check the plan from the release's own code. These commands assume the engine reads `DATABASE_URL` and the job has the direct `DIRECT_URL` set.
+
+```sh
+export DATABASE_URL="${DIRECT_URL:?Set the direct Neon URL for this release}"
+npx clientdb migrate src/sync/engine.ts --dry-run
 ```
 
-On Vercel the engine keeps its pool small (5 connections), since each serverless instance has its own.
+3. Review pending migrations, trigger changes and pruning. For a new database, install before opening traffic. For an upgrade, have the new release ready to serve and coordinate the switch with the migration. Run it once in the release job, never in every Vercel build.
 
-## The route handler
-
-```ts title="src/app/api/sync/[...path]/route.ts"
-import { clientdbHandler } from "@clientdb/server/next";
-import { getSession } from "@/lib/auth"; // your auth library
-import { engine } from "@/sync/engine";
-
-export const { GET, POST } = clientdbHandler(engine, {
-  session: async (request) => {
-    const session = await getSession(request);
-    if (!session) {
-      return null;
-    }
-    return { viewer: session.userId };
-  },
-});
-```
-
-No `runtime` or `dynamic` exports: route handlers run on Node.js by default (`pg` needs TCP), and Next 16 rejects both when `cacheComponents` is on. Don't put an edge runtime on a parent layout.
-
-## The release step
-
-Apply your Prisma migrations in the build, and let the engine set itself up when the new release serves its first request:
-
-```json title="package.json"
-{
-  "scripts": {
-    "vercel-build": "prisma migrate deploy && next build"
-  }
-}
-```
-
-Don't run `clientdb setup` or `clientdb migrate` in the build. Setup stores the new release's schema and rules, and from then on the release still serving production refuses sync requests (`503 NotMigrated`), so that it can't serve old rules: run in the build, that lasts the whole build. With the default `setup: "auto"`, the first request the new release serves sets up the database, so the old release stops serving only once the new one has taken over. Keep Prisma migrations additive (new tables and nullable columns) so the old code tolerates them while the build runs.
-
-Open tabs then talk to the new release. Those whose models are unchanged keep syncing (`db.$version` is `"updateAvailable"`); those whose models changed stop writing and offer a reload. See [Deploys and open tabs](/docs/server/migrations#deploys-and-open-tabs).
-
-With [versioned data migrations](/docs/server/migrations#versioned-migrations) or `retention`, run `clientdb migrate` after the release is live, from a post-deploy job or a cron route:
-
-```bash
+```sh
 npx clientdb migrate src/sync/engine.ts
 ```
 
-It imports your engine module, runs `engine.migrate()` on `DIRECT_URL` (it brings schema `clientdb` and the capture triggers up to date, applies your data migrations and stores the access plan), prints what it did (for example `clientdb: migrated (applied 1 (backfill due dates))`), prunes what `retention` no longer keeps, and closes the connection. `--dry-run` prints what it would do without changing anything, which is safe in the build.
+The command applies engine migrations, runs setup and then prunes old data according to retention. Setup installs the sync tables, capture triggers and the rules the database serves. An incompatible old process will refuse sync after the switch. A new process in verify mode can return `503 NotMigrated` until its setup is in place. Plan for that interval and for table locks when replacing triggers. See [migrations](/docs/server/migrations).
 
-## Preview branches
+### If you only need setup
 
-Each Neon branch has its own schema `clientdb` and log, so preview deployments are isolated. Each device keeps its own state per origin, so a preview and production never mix state.
+With the direct connection still selected, `npx clientdb setup src/sync/engine.ts` installs the sync objects and records the active plan without applying pending migrations or pruning. Add `--print-sql` to inspect the installation SQL without applying it. Printing SQL doesn't register a new plan.
 
-## What to watch
+The connection distinction matters: `migrate()` selects `DIRECT_URL` for migration work, but `setup()`, the dry run and the CLI's subsequent prune use the engine's ordinary connection. If you pass a custom pool, point that pool at the release target too.
 
-- **Throughput**: inline sequencing reached 1,030–1,100 tx/s across 8 instances in the benchmark. If you outgrow it, run a WebSocket server with `engine.start()` elsewhere; route handlers keep working against the same log.
-- **Log growth**: `retention: { log: "30d" }` keeps 30 days of the sync log; `clientdb migrate` after each deploy prunes the rest (with no long-running process, nothing prunes hourly). A client that last synced before the oldest kept entry loads afresh and keeps its unsent changes. `engine.prune()` from a cron job prunes between deploys.
-- **Scale-to-zero**: fine. Nothing holds a slot or a long-lived session.
+## Check the deployed path
+
+- **Two browsers:** Give Alice and Bob membership in the same project. Check off a todo as Alice and wait for confirmation. Call `db.$sync()` as Bob, then repeat using normal polling. HTTP clients sync on startup, on focus, after local writes and every 30 seconds while visible by default.
+- **A server-side edit:** Change a synced title through Prisma using the real application role. Verify Bob sees it on the next sync. This checks trigger installation and the writer's access to the sync queue. Then remove Bob's membership and verify the checklist disappears.
+- **A large project:** Test a fresh download and a reconnect with queued edits through Vercel. Check function duration, streaming, request limits and database connections. A function may hit a host limit before the [HTTP handler](/docs/transports/http) does. Keep compute near Neon and budget connections across concurrent instances and any separate Prisma pools. An engine opening its own URL-based pool on Vercel defaults to five connections per instance.
+- **Between releases:** Schedule `engine.prune()` in a protected job for HTTP-only deployments. Watch for a growing change queue after bulk writes, stream failures and slow pulls. See [operations](/docs/server/postgres).
+
+If waiting for a poll is too slow, put `createSyncServer` on a separate long-running Node host connected to the same database. Keep HTTP on Vercel, set the client's `live.url` to the live host's sync base URL, and configure both servers with the same environment-specific `tokens.secret`. The browser obtains a short-lived token from the app. The Next.js route alone doesn't accept WebSocket upgrades. See the [engine API](/docs/server/engine).

@@ -1,51 +1,59 @@
 # @clientdb/schema
 
-Models, fields and relations for [clientdb](https://clientdb.com), written in TypeScript. The schema is shared by your server and your clients and types everything else: queries, permissions and components.
+This package defines the data your [clientdb](https://clientdb.com/docs) app shares between the browser and server. Describe a relation once and get its foreign key, both directions of navigation and the TypeScript types for reads and writes.
 
-If you use Prisma, you don't write this by hand: [`@clientdb/prisma`](../prisma) builds the schema from your Prisma models.
+Use `npm install @clientdb/schema` when you want to define models in TypeScript. If you already use Prisma, [generate this schema from your models](https://clientdb.com/docs/schema/prisma) instead.
 
-## Install
+## Model a project checklist
 
-```bash
-npm install @clientdb/schema
-```
-
-## Example
+Put the schema in a module both the server and client can import, such as `src/sync/schema.ts`:
 
 ```ts
-// src/sync/schema.ts
 import { createSchema, model, t } from "@clientdb/schema";
 
-// Every model has a uuid `id`, generated on the device; `id: t.uuid({ prefix: "pay" }).id()` prefixes it.
-const user = model({ name: t.string() }, { load: "eager" });
-const project = model({ name: t.string() }, { load: "eager" });
-const member = model(
-  {
-    // Adds the `userId` column, `member.user` and `user.memberships`.
-    user: t.belongsTo("user", { inverse: "memberships" }),
-    project: t.belongsTo("project", { inverse: "members" }),
-    role: t.enum(["member", "admin"]).default("member"),
-  },
-  { load: "eager" },
-);
-const todo = model({
-  project: t.belongsTo("project", { inverse: "todos" }),
-  author: t.belongsTo("user", { inverse: "todos" }),
-  title: t.string(),
-  done: t.boolean().default(false),
-  isPrivate: t.boolean().default(false),
-  createdAt: t.timestamp().defaultNow(),
+export const schema = createSchema({
+  user: model({
+    name: t.string(),
+    email: t.string().unique().restricted(),
+  }),
+  project: model({
+    name: t.string(),
+  }),
+  member: model(
+    {
+      user: t.belongsTo("user", { inverse: "memberships" }).mayBeUnreadable(),
+      project: t.belongsTo("project", { inverse: "members", onDelete: "cascade" }),
+      role: t.string(),
+    },
+    { unique: [["projectId", "userId"]] },
+  ),
+  todo: model({
+    title: t.string(),
+    done: t.boolean().default(false),
+    project: t.belongsTo("project", { inverse: "todos", onDelete: "cascade" }),
+    author: t.belongsTo("user", { inverse: "todos" }).mayBeUnreadable(),
+  }),
 });
-
-// Models are named by their key. Models without `load: "eager"` load when first read.
-export const schema = createSchema({ user, project, member, todo });
-export type Schema = typeof schema;
 ```
 
-`exportSchema(schema)` writes the schema as JSON (`clientdb.schema.json`), which the [Swift client](../../swift) generates its models from.
+`todo.project` adds a `projectId` column to the row and a `todos` collection on the project. Each row gets a string ID the device can generate offline. A new todo starts unchecked, and deleting a project deletes its todos and memberships.
 
-See [Schema](https://clientdb.com/docs/schema). Full documentation: [clientdb.com/docs](https://clientdb.com/docs).
+## Derive the types
 
-## License
+```ts
+import type { ClientRow, Insert, Row, Update } from "@clientdb/schema";
+import type { schema } from "@/sync/schema";
 
-Apache-2.0. See [LICENSE](LICENSE).
+export type NewTodo = Insert<typeof schema, "todo">;
+export type SavedTodo = Row<typeof schema, "todo">;
+export type TodoPatch = Update<typeof schema, "todo">;
+export type VisibleProfile = ClientRow<typeof schema, "user">;
+```
+
+`NewTodo` requires `title`, `projectId` and `authorId`. `SavedTodo` also has `id` and `done`. `TodoPatch` can't change the ID. In `VisibleProfile`, `email` can be `undefined` for a reader who isn't allowed to see it.
+
+The schema describes data, not access. Keep password hashes in the authentication system. Add [permissions](https://clientdb.com/docs/server/permissions) for the rows and a field read rule for `email` before connecting a client.
+
+[Quickstart](https://clientdb.com/docs/try) · [Schema guide](https://clientdb.com/docs/schema) · [API reference](https://clientdb.com/docs/reference/schema)
+
+License: [Apache-2.0](LICENSE).

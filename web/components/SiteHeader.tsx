@@ -15,9 +15,10 @@ import { Wordmark } from "./Wordmark";
 export const HEADER_HEIGHT = theme.size(14);
 
 const NAV_LINKS = [
-  { href: "/docs", label: "Docs", match: (path: string) => path.startsWith("/docs") && !path.startsWith("/docs/quick-start") && !path.startsWith("/docs/how-it-works") },
-  { href: "/docs/quick-start", label: "Quick start", match: (path: string) => path.startsWith("/docs/quick-start") },
-  { href: "/docs/how-it-works", label: "How it works", match: (path: string) => path.startsWith("/docs/how-it-works") },
+  { href: "/docs", label: "Docs" },
+  { href: "/docs/try", label: "Quickstart" },
+  { href: "/docs/guides", label: "Guides" },
+  { href: "/docs/public-api-overview", label: "API reference" },
 ];
 
 export function SiteHeader({ wide = false }: { wide?: boolean }) {
@@ -28,8 +29,8 @@ export function SiteHeader({ wide = false }: { wide?: boolean }) {
       <Inner data-wide={wide || undefined}>
         <Wordmark />
         <Nav aria-label="Main" data-home={pathname === "/" || undefined}>
-          {NAV_LINKS.map(({ href, label, match }) => (
-            <NavLink key={href} href={pathname === "/" && href === "/docs/how-it-works" ? "#how-it-works" : href} data-active={match(pathname) || undefined}>
+          {NAV_LINKS.map(({ href, label }) => (
+            <NavLink key={href} href={href} data-active={pathname === href || undefined}>
               {label}
             </NavLink>
           ))}

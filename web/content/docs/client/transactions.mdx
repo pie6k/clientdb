@@ -1,112 +1,47 @@
 ---
-title: "Transactions and undo"
-navTitle: "Undo and transactions"
-description: "Group writes into one atomic server transaction, undo and redo them, and handle rejections."
+navTitle: "Transactions and undo"
+title: "Group writes and undo changes"
+description: "Choose between one atomic database operation and one step in the user's undo history."
 ---
 
-## Transactions
+Alice finishes two tasks together. If the second edit isn't allowed, should the first one stick? If the answer is no, put them in a transaction. If the only requirement is a single Undo button, group history instead.
 
-Wrap several writes in `db.$transaction` to send them as one atomic server transaction. Either all apply or none do. The examples use the todo app from the [quick start](/docs/quick-start).
-
-```ts title="src/app/projects/splitTodo.ts"
-import { db, type Todo } from "@/sync/db";
-
-export async function splitTodo(todo: Todo, secondTitle: string) {
-  const viewerId = db.$viewerId;
-  if (!viewerId) {
-    throw new Error("Not signed in");
-  }
-  const handle = db.$transaction(() => {
-    const second = db.todo.create({ projectId: todo.projectId, authorId: viewerId, title: secondTitle });
-    db.comment.create({ todoId: second.id, authorId: viewerId, body: `Split from "${todo.title}"` });
-    todo.update({ title: `${todo.title} (part 1)` });
-  });
-  await handle.confirmed;
-}
-```
-
-Writes outside `db.$transaction` are still transactions, one per call.
-
-## Undo and redo
-
-The client keeps a local history of this client's transactions.
-
-```ts title="src/app/projects/history.ts"
-import { db, type Todo } from "@/sync/db";
-
-export function completeAll(todos: Todo[]) {
-  db.$undoGroup(() => {
-    // one transaction per todo, undone as one step
-    for (const todo of todos) {
-      todo.update({ done: true });
-    }
-  });
-}
-
-export function undo() {
-  return db.$undo(); // UndoResult | null
-}
-
-export function redo() {
-  return db.$redo();
-}
-
-export function canUndo() {
-  return db.$canUndo; // reactive, like db.$canRedo
-}
-```
-
-- **Undo sends inverse transactions.** Undoing a hard delete restores the subtree with its original ids.
-- **It respects other people's work.** A field someone else changed in the meantime is left alone and reported in `UndoResult.skipped`.
-- **Rejected transactions leave the stack.** If the server refuses a transaction, its undo entry is removed.
-- The stack holds 100 entries by default; set `undoLimit` on the client to change it.
+## Commit or reject both changes
 
 ```ts
 import { db } from "@/sync/db";
 
-const result = db.$undo();
-for (const { model, id, field } of result?.skipped ?? []) {
-  console.log(`${model} ${id}: ${field} was changed by someone else; left as is`);
-}
-```
-
-## Rejections
-
-If the server refuses a transaction, the whole transaction is dropped from the pending stack, so its optimistic changes disappear. Then:
-
-- `handle.confirmed` rejects with a `TransactionError`;
-- the client's `onTransactionError` option and every `db.$onTransactionError(listener)` are called;
-- its undo entry is removed.
-
-Rejections are never silent. When nothing handles one (no `onTransactionError`, no listener, and nobody awaited `confirmed`), the client logs it: always in development, and `Forbidden`, `Validation` and `Stale` rejections in production too. So a wrong permission rule shows up in the console instead of as "my checkbox unticks itself".
-
-To show them to users, listen where your UI lives. In React:
-
-```tsx title="src/app/TransactionErrorToasts.tsx"
-"use client";
-import { useTransactionErrors } from "@clientdb/react";
-import { toast } from "@/components/toast";
-
-export function TransactionErrorToasts() {
-  useTransactionErrors((rejection) => {
-    toast.error(`${rejection.code}: ${rejection.message}`);
+export async function finishSelected(ids: string[]) {
+  const change = db.$transaction(() => {
+    for (const id of ids) {
+      const task = db.todo.get(id);
+      if (!task) throw new Error("Load all selected tasks first.");
+      task.update({ done: true });
+    }
   });
-  return null;
+  await change.confirmed;
 }
 ```
 
-Render it inside `DatabaseProvider`. Outside React, `const stop = db.$onTransactionError((rejection) => { … })` returns an unsubscribe function, and the `onTransactionError` option of `createDatabaseClient` does the same for the client's whole life.
+The callback runs synchronously. Finish loading data before entering it. All edits appear locally as one unit, and the server checks them together. If a check fails, clientdb rolls back the optimistic transaction. Handle [a rejected confirmation](/docs/reference/errors) where you call `finishSelected`. Don't wait for confirmation before drawing a local checkmark: offline, the promise may remain pending.
 
-| Code | Meaning |
-|---|---|
-| `Forbidden` | a write rule refused it, or an update changed a field no group of the `update` rules allows; the message names the branches that failed, e.g. `Forbidden: todo.delete (author: no, admin: no)` |
-| `ReadOnly` | the session is read-only: the route says `readOnly: true`, `session()` returned it, or the session is anonymous |
-| `Validation` | unknown field or model, a missing required field, a `validate()` error, a generated field or a changed primary-key field |
-| `Conflict` | create with an existing id, or a delete restricted by references |
-| `NotFound` | update or delete of a row that doesn't exist, or that the viewer can't read |
-| `AccessLost` | the client lost read access to a row it had unsent writes on (issued locally on eviction; the whole transaction is refused, including its writes to rows it still reads). A transaction already sent is left to the server's answer |
-| `SchemaOutdated` | the client's schema hash differs from the server's |
+## Make one undo step without changing the commits
 
-## At most once
+Wrap synchronous calls in `db.$undoGroup(() => { … })` when several independent changes should share one place in history. The callback returns its own result. Grouping doesn't make those writes atomic on the server.
 
-Unconfirmed transactions are kept and resent after reconnects, and across reloads when [storage](/docs/storage) is enabled. The server deduplicates them by `(clientId, clientTransactionId)`, so each applies once. It keeps those ids for `retention.transactions` (90 days by default); a transaction resent after its id was deleted, which the server may have applied, is rejected with `Stale` instead of applied twice (see [At most once](/docs/server/conflicts#at-most-once)).
+```ts
+import { db } from "@/sync/db";
+
+export function undoLastEdit() {
+  const result = db.$undo();
+  if (!result) return "Nothing to undo";
+  if (result.skipped.length) return "Kept newer edits";
+  return "Undo applied";
+}
+```
+
+`$canUndo` and `$canRedo` let a view disable its controls. `$undo()` and `$redo()` return `null` if there is nothing to replay. Inspect `skipped` for fields someone else changed in the meantime. An undo isn't a database snapshot restore. It can submit a new write subject to current permissions.
+
+## What if the connection drops during a commit?
+
+The client can retry an unacknowledged transaction using its original ID. Don't turn a timeout into a second call to `finishSelected`: that makes a new transaction. See [retries and conflicting changes](/docs/server/conflicts) and [undoing a cascading delete](/docs/server/archive-delete).

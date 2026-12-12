@@ -1,142 +1,94 @@
 ---
-title: "Migrations"
-description: "Schema and permission changes roll out with clientdb migrate: a dry run first, then versioned data migrations, the capture triggers brought up to date, a new access plan announced to clients, and pruning. Old clients reload."
+navTitle: "Setup and migrations"
+title: Setup and migrations
+description: Install Postgres capture triggers, preview a release, run versioned SQL and switch the access plan clients use.
 ---
 
-clientdb needs no migration of its own to start: the engine creates schema `clientdb` and installs the capture triggers when it first runs (see [Postgres](/docs/server/postgres#schema-clientdb-and-the-capture-triggers)). `clientdb migrate` is for the rest: your versioned data migrations, the schema and triggers brought up to date from a deploy step, and pruning old log entries.
+There are two jobs in a database release. **Setup** installs the objects clientdb needs to sync your tables. **Migration** applies your versioned changes to those tables, then runs setup. On a fresh development database, the default `setup: "auto"` handles the first job on demand. It never runs your migration list.
 
-```bash
-npx prisma migrate deploy
-npx clientdb migrate src/sync/engine.ts
-```
+## Choose who owns the tables
 
-```text
-clientdb: migrated (applied 3 (backfill due dates) · access plan changed (clients revalidate))
-clientdb: pruned (1204 log entries · 380 transaction ids · archived 2 project)
-```
+| Storage | Who changes model columns? | What clientdb installs |
+| --- | --- | --- |
+| Native Postgres | You supply SQL for changes to existing models. clientdb creates new `m_<model>` tables from the schema. | Model tables and indexes, the `clientdb` schema, capture triggers and the access plan. |
+| Existing tables, including [Prisma](/docs/schema/prisma) | Your usual migration tool. Apply its changes before updating sync. | The `clientdb` schema, capture triggers on mapped tables and the access plan. |
 
-The module is the one that exports your engine (add `--export <name>` when it exports more than one). The command runs `engine.migrate()`, then `engine.prune()` when the engine sets `retention`, prints what they did and closes the pool. It needs a direct database connection (see [Postgres and Neon](/docs/server/postgres#serverless-vercel-and-similar)).
+The access plan describes who can receive which rows and fields. A release can change it even if no column changed. Include permission changes in your sync deployment.
 
-## Dry run
+## Export an engine for the CLI
 
-`--dry-run` prints what the command would do and changes nothing. Run it in CI or before a risky deploy:
+`@clientdb/server` provides the `clientdb` command. Point it at a module that exports your [engine](/docs/server/engine), not at the schema or a running web server. Importing this module must be safe even during a dry run. Don't start a listener, migrate, or seed data at module scope.
 
-```bash
-npx clientdb migrate src/sync/engine.ts --dry-run
-```
+For example, add the audit table used by the [completion hook](/docs/server/writes) in `src/sync/engine.ts`:
 
-```text
-clientdb: dry run, nothing applied (would apply nothing · schema changes addField todo.dueAt · would install capture triggers on tag · access plan would change (clients revalidate) · would prune 1204 log entries, 380 transaction ids, archived 2 project)
-```
-
-From code, `engine.migrationPlan()` returns the same as an object: pending migrations, schema changes, the tables whose triggers setup would install or replace, whether the access plan changes, and what pruning would delete. Its `refusal` says why `migrate()` would stop, or is null.
-
-## When setup runs
-
-Setup stores the schema and rules a release serves. From then on, a process of an older release refuses sync requests (`503 NotMigrated`) rather than serve old rules, and clients retry until they reach the new release. So run it when the new release starts serving, not while the old one still serves production:
-
-- with the default `setup: "auto"`, do nothing: the new release's first request sets up the database;
-- with `setup: "verify"`, apply the printed setup SQL right before the new release takes traffic;
-- run `clientdb migrate` (data migrations, pruning) after the release is live, or right before it takes traffic when its code needs the migrated data. Not in a build step that runs while the old release serves.
-
-## Deploys and open tabs
-
-The schema has a stable hash, also computed per model and per field. It covers fields, relations (with `onDelete` and `eager`) and each model's `load` mode, so a client still running an older bundle can't, for example, treat a model that became lazy as fully on the device.
-
-Every request names the client's schema by one id: a hash of its models and their hashes. Each release records its own models under its id in schema `clientdb` when it sets up or starts. A client whose id the server doesn't know (a tab newer than the server it reached, mid-deploy) sends its models once, and the server keeps them. The server sends a client only the models whose hash it shares, and refuses its writes to the others. So a tab opened before a deploy that only added models keeps syncing what it knows. `db.$version` says where the client stands:
-
-| `db.$version` | When | The client |
-|---|---|---|
-| `"current"` | same schema as the server | syncs |
-| `"updateAvailable"` | the server has models this bundle lacks; every model it has is unchanged | syncs and writes as usual; offer a reload when convenient |
-| `"reloadRequired"` | a model it has changed or is gone on the server, or the server's rules make one of its models depend on one it lacks | stops syncing (`db.$status` is `"outdated"`), every write throws `SchemaOutdatedError`, and `onReloadRequired` runs once |
-
-By default, `"reloadRequired"` asks "This app was updated. Reload now to keep working?" with `confirm()` and reloads. Pass your own prompt instead:
-
-```ts title="src/sync/db.ts"
-import { createDatabaseClient } from "@clientdb/client";
-import { toast } from "@/components/toast";
-import { schema } from "./schema";
-
-export const db = createDatabaseClient({
-  schema,
-  onReloadRequired: ({ reload }) => {
-    toast("A new version is available", { action: { label: "Reload", onClick: reload } });
-  },
-});
-```
-
-There are no compatibility shims for a changed model: a client never reads a shape it wasn't built for.
-
-With [storage](/docs/storage) on, only the models whose shape changed are dropped and fetched again (`GET …/bootstrap?models=…`); everything else stays on disk.
-
-## What `engine.migrate()` does
-
-It takes a session lock, so concurrent deploys run it one at a time:
-
-- brings schema `clientdb` and the capture triggers up to date (as `engine.setup()` does), so a model added since the last run is captured;
-- applies versioned migrations, once each, each in its own transaction;
-- stores the current access plan. When your rules changed, connected clients get a `plan` action and revalidate what they hold under the new plan; the engine never re-routes stored rows.
-
-```ts title="scripts/migrate.ts"
-import { engine } from "../src/sync/engine";
-
-const { applied, planChanged } = await engine.migrate();
-console.log({ applied, planChanged });
-await engine.close();
-```
-
-## Versioned migrations
-
-Data migrations run with `clientdb migrate`, once each:
-
-```ts title="src/sync/engine.ts"
+```ts
 import { createEngine, migration } from "@clientdb/server";
-import { permissions } from "./permissions";
+import { permissions } from "@/sync/permissions";
+
+const completionAudit = migration(1, {
+  name: "Record todo completions",
+  sql: `CREATE TABLE todo_completion (
+    tenant_id text NOT NULL,
+    todo_id text NOT NULL,
+    viewer_id text NOT NULL
+  )`,
+});
 
 export const engine = createEngine({
   permissions,
-  migrations: [
-    migration(3, {
-      name: "backfill due dates",
-      sql: `UPDATE "Todo" SET "dueAt" = "createdAt" + 604800000 WHERE "dueAt" IS NULL`,
-    }),
-  ],
+  setup: "verify",
+  migrations: [completionAudit],
 });
 ```
 
-- `sql` runs in the migration's transaction; `run: async ({ client, engine }) => { … }` changes data in code instead.
-- The capture triggers see a migration's writes like any other. A statement that changes more than `bulkRows` rows of a table (default 1,000) is logged as one invalidation of the model, and devices revalidate what they hold of it instead of receiving every row.
+`setup: "verify"` keeps setup out of request handling. Sync refuses to serve an uninitialized or incompatible database. It doesn't check that every custom migration ran: the audit table isn't part of the sync schema. Run migration as a release step even with this setting.
 
-## Prisma tables
+## Preview and apply a release
 
-`prisma migrate` owns your tables' DDL. clientdb's own schema is the engine's (or, with `setup: "verify"`, the migration `clientdb setup --print-sql` printed):
+Set `DATABASE_URL` to the target database. For a transaction-pooled runtime, also set `DIRECT_URL` to a direct connection to **the same database**. `engine.migrate()` uses `directUrl`, then `DIRECT_URL`, then the configured database if it doesn't look transaction-pooled. The migration lock must stay on one Postgres session.
 
-- **New or removed models:** nothing to do with `setup: "auto"`; the engine installs or drops their triggers. With `setup: "verify"`, print the setup SQL again into a new Prisma migration. The dry run lists tables whose triggers are missing.
-- **Upgrading clientdb:** the same. A version that needs a newer schema or trigger function brings it up to date on start (or, with `verify`, says what to run).
-- **Data-only migrations** (`migrations` above) also work on Prisma tables.
+| Command | Effect |
+| --- | --- |
+| `npx clientdb migrate src/sync/engine.ts --dry-run` | Read the migration plan, report pending versions, schema differences, trigger changes, access plan changes and estimated pruning. Exits unsuccessfully on a reported refusal. |
+| `npx clientdb migrate src/sync/engine.ts` | Apply pending versions, run setup, then **prune** according to [retention](/docs/server/postgres). Prints results and closes the engine. |
+| `npx clientdb setup src/sync/engine.ts --print-sql` | Print the setup DDL without executing it. Does not include your migrations or the step that records the served plan. |
+| `npx clientdb setup src/sync/engine.ts` | Run setup only. No versioned migrations or pruning. Use a session-capable `database` connection for this command. |
 
-## Engine-owned tables
+Use `--export engine` to pick an export by name. Without it, the module must export exactly one engine. The loader supports TypeScript and resolves aliases from the nearest TypeScript configuration above the module. Existing environment variables win over `.env.local`, which wins over `.env` in the working directory.
 
-With a TypeScript schema, clientdb owns the model tables too, and a schema change needs a versioned migration: `migrate()` refuses one without it, naming the changes.
+`--dry-run` is for `migrate`; `--print-sql` is for `setup`. Don't interchange them. If you apply printed SQL through a separate tool, still run setup or migration to record the plan and schema. A dry run compares metadata; it doesn't execute your SQL or prove a backfill will succeed.
 
-```ts title="src/sync/engine.ts"
-import { createEngine, migration } from "@clientdb/server";
-import { permissions } from "./permissions";
+## Change an existing native table
 
-export const engine = createEngine({
-  permissions,
-  migrations: [
-    migration(1, {
-      name: "todo due date",
-      sql: `ALTER TABLE m_todo ADD COLUMN "dueAt" bigint`, // with dueAt: t.timestamp().nullable() in the schema
-    }),
-  ],
+Suppose an earlier checklist stored only titles and the new schema adds the required `done` boolean. Existing rows need a value. Append this migration to the engine's list:
+
+```ts
+import { migration } from "@clientdb/server";
+
+export const addDone = migration(2, {
+  name: "Start existing todos unchecked",
+  sql: `ALTER TABLE m_todo
+        ADD COLUMN IF NOT EXISTS done boolean NOT NULL DEFAULT false`,
 });
 ```
 
-## Changing permissions
+The runner creates missing native tables from the **current** schema before applying versions. `IF NOT EXISTS` lets the same migration run on a fresh database where `done` already exists. If the stored native schema differs and no new version is available, migration refuses with `Schema changed without a migration`. A pending version satisfies that check; you must ensure the SQL actually matches the new schema.
 
-Changing a read rule changes the access plan. The engine stores the plan it serves; when a deploy brings a different one, every connected client receives a `plan` action, stops applying the stream, revalidates what it holds under the new plan (unchanged items come back `same`) and resumes. Rows the viewer gained arrive and rows it lost leave, like any [access change](/docs/server/access-changes).
+### Migration API
 
-Renaming a rule's `name`, or changing the shape of a condition without one, renames a token kind, which changes the plan too. See [Viewer-side kind names](/docs/server/access-plan#viewer-side-kind-names).
+`migration(version, { name?, sql?, run? })` returns a `Migration`. Assign unique increasing integer versions and don't edit applied versions. The runner sorts numerically and skips versions recorded in `clientdb.migrations`.
+
+Each version executes `sql` (a string or array of statements), then `await run({ client, engine })` if supplied, then records the version in the same transaction. Use `client.query(...)` for work that must roll back with it. A failure rolls back that version, not previously committed versions. Setup follows the version transactions; if setup fails, inspect the stored versions before retrying.
+
+| Method | Resolved value |
+| --- | --- |
+| `engine.migrationPlan()` | `{ firstRun, pending, changes, refusal, setup, planChanged, prune }`. `refusal` is a reason or `null`; `setup` lists tables needing new triggers. `prune` is `null` before the first installation. |
+| `engine.migrate()` | `{ applied: number[], planChanged: boolean }`. Unlike the CLI, this doesn't call `prune()`. |
+| `engine.setup({ printSql? }?)` | `string[]` of setup statements executed, or just planned with `printSql: true`. |
+| `engine.servingProblem()` | `null` if ready, otherwise an explanation. With `"auto"` this can run setup; use `"verify"` for a readiness check without automatic setup. |
+
+## Switch releases safely
+
+Have the new server release ready to take traffic before you switch the database plan. Run migration from that release, not from a build that might never ship. Retire processes serving the previous schema or plan: once the database switches, they can refuse sync requests with 503. Confirm the new process reports no serving problem, then sync a checklist and verify an edit from another session.
+
+If the plan changes, clients recheck what they hold. A client whose models are unchanged can keep syncing after the server adds a model, unless its access now depends on the missing model. Changing or removing a model it already has requires new client code. See [protocol compatibility](/docs/reference/protocol).

@@ -6,45 +6,13 @@ import { SITE_URL } from "../components/site";
 
 /** The docs, in reading order. A slug is the path under `/docs`; `""` is the introduction. */
 const NAV: readonly { title: string; slugs: readonly string[] }[] = [
-  { title: "Get started", slugs: ["", "how-it-works", "quick-start", "thinking-in-clientdb", "public-api-overview", "installation"] },
-  {
-    title: "Guides",
-    slugs: [
-      "client/queries",
-      "client/mutations",
-      "client/transactions",
-      "client/reactivity",
-      "server/permissions",
-      "guides/permission-recipes",
-      "guides/load-modes",
-      "guides/force-sync",
-      "storage",
-      "guides/deploy-vercel-neon",
-      "guides/security",
-      "guides/testing",
-      "swift",
-    ],
-  },
-  {
-    title: "Reference",
-    slugs: [
-      "schema",
-      "schema/prisma",
-      "server/engine",
-      "transports/http",
-      "transports/node",
-      "transports/websocket",
-      "server/migrations",
-      "server/archive-delete",
-      "reference/errors",
-      "reference/benchmarks",
-      "reference/faq",
-    ],
-  },
-  {
-    title: "Under the hood",
-    slugs: ["concepts", "server/access-plan", "server/access-changes", "server/conflicts", "server/outbox", "server/postgres", "reference/protocol"],
-  },
+  { title: "Get started", slugs: ["", "try", "how-it-works", "installation", "quick-start", "thinking-in-clientdb"] },
+  { title: "Plan your app", slugs: ["guides", "schema/prisma", "schema", "server/auth", "server/permissions", "guides/permission-recipes", "guides/load-modes"] },
+  { title: "Build the client", slugs: ["client/queries", "client/reactivity", "client/mutations", "client/transactions", "server/archive-delete", "storage", "client/models", "swift"] },
+  { title: "Connect your server", slugs: ["transports/http", "transports/node", "transports/websocket", "server/writes", "schema/prisma-writes", "server/access-changes"] },
+  { title: "Test and deploy", slugs: ["guides/testing", "guides/security", "guides/deploy-vercel-neon", "server/postgres", "server/migrations", "versions", "troubleshooting", "guides/force-sync", "reference/faq"] },
+  { title: "API reference", slugs: ["public-api-overview", "reference/client", "reference/queries", "reference/schema", "reference/permissions", "reference/prisma", "server/engine", "reference/swift", "reference/errors"] },
+  { title: "Inside sync", slugs: ["concepts", "server/conflicts", "server/access-plan", "server/outbox", "reference/protocol", "reference/benchmarks"] },
 ];
 
 const CONTENT_DIR = path.join(process.cwd(), "content", "docs");
@@ -171,13 +139,13 @@ export function getNeighbours(slug: string): { prev: DocMeta | null; next: DocMe
   return { prev: meta(index > 0 ? slugs[index - 1] : undefined), next: meta(slugs[index + 1]) };
 }
 
-/** Markdown reduced to searchable text: no code blocks, JSX tags or markup. */
+/** Keep API names even when their only example lives in a code block or a long options table. */
 function plainText(markdown: string) {
   return markdown
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/<\/?[A-Z][^>]*>/g, " ")
+    .replace(/^```[^\n]*$/gm, " ")
+    .replace(/<DataFlow \/>/g, " ")
     .replace(/^\s*\|?[-:| ]+\|?\s*$/gm, " ")
-    .replace(/[|#>*_]/g, " ")
+    .replace(/[|#>*]/g, " ")
     .replace(/`([^`]*)`/g, "$1")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\s+/g, " ")
@@ -192,7 +160,7 @@ export function getSearchIndex(): SearchEntry[] {
     const parts = doc.source.split(/^(?=#{2,3}\s)/m);
     const slugger = new GithubSlugger();
     const preamble = /^#{2,3}\s/.test(parts[0] ?? "") ? "" : (parts[0] ?? "");
-    entries.push({ title: doc.title, section: doc.section, href: doc.href, text: plainText(`${doc.description} ${preamble}`).slice(0, 280) });
+    entries.push({ title: doc.title, section: doc.section, href: doc.href, text: plainText(`${doc.description} ${preamble}`) });
     for (const part of parts) {
       const match = /^(#{2,3})\s+(.+?)\s*$/m.exec(part);
       if (!match || match.index !== 0) continue;
@@ -201,7 +169,7 @@ export function getSearchIndex(): SearchEntry[] {
         title: `${doc.title} › ${heading}`,
         section: doc.section,
         href: `${doc.href}#${slugger.slug(heading)}`,
-        text: plainText(part.slice(match[0].length)).slice(0, 280),
+        text: plainText(part.slice(match[0].length)),
       });
     }
   }
@@ -211,21 +179,34 @@ export function getSearchIndex(): SearchEntry[] {
 /** Absolute links in llms.txt; `SITE_URL` overrides the origin, e.g. for preview deploys. */
 const SITE_ORIGIN = process.env.SITE_URL ?? SITE_URL;
 
-/** A page as standalone Markdown: title, description, then its MDX source. */
+/** Copy and bot output is plain Markdown, with links that still work outside this site. */
 export function pageMarkdown(doc: Doc) {
-  return `# ${doc.title}\n\n${doc.description ? `> ${doc.description}\n\n` : ""}${doc.source.trim()}\n`;
+  const body = doc.source.trim()
+    .replace("<DataFlow />", "Your app (local objects) ↔ Your server (access rules) ↔ Postgres (stored rows)")
+    .replace(/\]\(\/(?!\/)/g, `](${SITE_ORIGIN}/`)
+    .replace(/^```(\w+) title="([^"]+)"$/gm, "`$2`\n\n```$1");
+  return `# ${doc.title}\n\n> ${doc.description}\n\n${body}\n`;
 }
 
 /** `llms.txt`: what clientdb is, then every docs page with its one-line description. */
 export function getLlmsIndex() {
-  const sections = getNav().map((section) => {
-    const lines = section.pages.map((page) => {
-      const doc = allSlugs().map((slug) => getDoc(slug)!).find((d) => d.href === page.href)!;
+  const sections = NAV.map((section) => {
+    const lines = section.slugs.map((slug) => {
+      const doc = getDoc(slug)!;
       return `- [${doc.title}](${SITE_ORIGIN}${doc.href}): ${doc.description}`;
     });
     return `## ${section.title}\n\n${lines.join("\n")}`;
   });
-  return `# clientdb\n\n> clientdb: your Postgres, right in the client. Instant, and safe by one set of permission rules. A type-safe, local-first sync engine for Postgres apps. Clients hold a live, offline-capable replica of exactly the rows they may read, derived from typed permission rules. Prisma integration (Prisma 5, 6 and 7), a Next.js route handler with no sockets, React/MobX and Swift clients.\n\nThe full docs as one file: ${SITE_ORIGIN}/llms-full.txt\n\n${sections.join("\n\n")}\n`;
+  return `# clientdb
+
+> clientdb syncs Postgres rows to local objects through your application server. Server rules decide who can read and change each row. Clients can show edits before confirmation and roll them back on refusal.
+
+Start with [two clients](${SITE_ORIGIN}/docs/try) for a runnable in-memory example. For Postgres, use [the Next.js guide](${SITE_ORIGIN}/docs/quick-start). Check [versions](${SITE_ORIGIN}/docs/versions) before assuming a source-branch change is published.
+
+[All pages as Markdown](${SITE_ORIGIN}/llms-full.txt)
+
+${sections.join("\n\n")}
+`;
 }
 
 /** `llms-full.txt`: every docs page in reading order, as Markdown. */

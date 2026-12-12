@@ -1,0 +1,118 @@
+---
+navTitle: "Prisma transactions"
+title: Write with Prisma
+description: Sync changes from Prisma Client and run server logic in the same PostgreSQL transaction as a client's checklist edit.
+---
+
+If a background job checks off a todo, use Prisma Client as usual. If a person edits a todo on their device and your server must change something **before that edit commits**, use `prismaTransaction` and `beforeCommit`. The difference is who starts the write.
+
+Both examples assume you've [set up the Prisma integration](/docs/schema/prisma). Prisma and the sync engine must point to the same PostgreSQL database.
+
+## Sync a write that starts on the server
+
+Here's a server job that marks a todo done. Give it an ID the job is authorized to update.
+
+```ts
+import { prisma } from "@/lib/prisma";
+
+export async function finishTodo(todoId: string) {
+  return prisma.todo.update({
+    where: { id: todoId },
+    data: { done: true },
+  });
+}
+```
+
+When PostgreSQL commits the update, the trigger installed by clientdb records the change. The engine sends the new state to readers who have that todo loaded. The Prisma promise tells you the database write succeeded, not that every device has received it.
+
+Don't repeat the write with `engine.systemWrite()` or manually publish the row. The same capture works for SQL, a Prisma `$transaction` and database cascades. An update that changes only omitted columns, such as a password hash, doesn't queue a row change.
+
+Direct Prisma writes do not run clientdb's client write rules or `beforeCommit`. Check authorization in your server code if a request triggers the job. Read permissions still decide who receives the result.
+
+## Change a client edit before it commits
+
+Suppose a member renames a todo to `"  Check the build  "`. You want the saved title to be `"Check the build"`. A title made entirely of spaces should reject the edit. A second, independent Prisma transaction could leave the first edit saved if the cleanup fails.
+
+Configure the engine in `src/sync/engine.ts` so it writes the client's changes inside a Prisma interactive transaction:
+
+```ts
+import { prismaTransaction } from "@clientdb/prisma";
+import { createEngine, TransactionRejected } from "@clientdb/server";
+import { prisma } from "@/lib/prisma";
+import { permissions } from "@/sync/permissions";
+
+export const engine = createEngine({
+  permissions,
+  transaction: prismaTransaction(prisma),
+  async beforeCommit(writes, $) {
+    for (const { id, before, after } of writes.of("todo")) {
+      if (!after || before?.title === after.title) continue;
+
+      const title = after.title.trim();
+      if (!title) {
+        throw new TransactionRejected("Validation", "Give the todo a title.");
+      }
+      if (title === after.title) continue;
+
+      await $.transaction.todo.updateMany({
+        where: { id, title: after.title },
+        data: { title },
+      });
+    }
+  },
+});
+```
+
+Use `$.transaction`, not the imported `prisma`, inside the hook. It sees the client's uncommitted writes. The title condition prevents an earlier edit in a batch from overwriting a later one, and `updateMany` tolerates a todo deleted later in the same batch.
+
+The hook runs after the engine accepts the client's operations. Its Prisma writes are trusted server writes. They sync through the same triggers without calling the hook again. If you only need to refuse a value, a model's [validation rule](/docs/reference/permissions) can do that without a Prisma transaction.
+
+## Inspect the batch
+
+`beforeCommit(writes, $)` can return `void` or a promise. The engine calls it once per attempt that wrote rows, not once per row. It doesn't run for an empty change, a recognized duplicate, a direct Prisma write or `engine.systemWrite()`.
+
+| Value | What it contains |
+| --- | --- |
+| `writes`, `writes.size` | Iterable of writes in application order and their count. Includes engine cascades, not changes made by the hook. |
+| `writes.of("todo")` | Only todo writes, with row types inferred from the clientdb schema. |
+| `write.model`, `write.id`, `write.operation` | Model name, string row ID and `create`, `update`, `delete`, `archive` or `unarchive`. |
+| `write.before`, `write.after` | Stored column values for that operation, not nested Prisma objects. `before` is `null` on create; `after` is `null` on delete. |
+| `$.viewer`, `$.session` | Verified viewer ID and claims, and the full sync session. |
+| `$.clientId`, `$.transactionId` | Sending client and its transaction ID. The transaction ID is unique per client. |
+| `$.transaction`, `$.sql` | Prisma transaction client and SQL executor for the same transaction. Without the adapter, `$.transaction` is a `pg` client. |
+| `$.afterCommit(work)` | Register a callback for a successful commit. Takes a function returning `void` or a promise. |
+
+Throwing rolls back the entire transaction, including the hook's own writes. Use `new TransactionRejected(code, message)` from `@clientdb/server` for a message safe to show the user. Its codes are `Validation`, `Conflict`, `Forbidden` and `NotFound`. For duplicate database keys, use [engine conflict messages](/docs/server/engine) keyed by the unique fields.
+
+## Keep external work out of the transaction
+
+While `beforeCommit` runs, PostgreSQL holds locks and other writers may wait. The engine can retry a deadlock or serialization failure, so a hook that calls an external service can call it more than once. For a best-effort action such as logging a completion, register it with `$.afterCommit` instead.
+
+```ts
+import type { CommitHelpers, Writes } from "@clientdb/server";
+import type { Prisma } from "@/generated/prisma/client";
+import type { schema } from "@/sync/schema";
+
+export function logCompletions(
+  writes: Writes<typeof schema>,
+  $: CommitHelpers<Prisma.TransactionClient>,
+) {
+  for (const { id, before, after } of writes.of("todo")) {
+    if (before?.done !== false || after?.done !== true) continue;
+
+    $.afterCommit(() => {
+      console.info("Todo completed", { todoId: id, transactionId: $.transactionId });
+    });
+  }
+}
+```
+
+Call `logCompletions(writes, $)` from the hook to log each transition from open to done. The engine skips callbacks on rollback and awaits them after commit before replying. Callback failures are logged and can't undo the commit. The transaction client is closed by then.
+
+If an action must survive a server restart, save a pending job in the same transaction and process it separately. `afterCommit` is not a durable job queue.
+
+## Verify the transaction boundary
+
+Try a batch with two title edits: one with extra spaces and one with only spaces. The client should get `Validation`, and a fresh Prisma read should show **both original titles**. Retry with two valid titles. Both trimmed titles should now be visible to Prisma and to other members with the checklist open.
+
+For connection wait, transaction duration and isolation settings, see [prismaTransaction options](/docs/reference/prisma). For alternatives to a direct Prisma write, see [Server writes](/docs/server/writes).

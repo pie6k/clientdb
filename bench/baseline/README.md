@@ -1,21 +1,24 @@
-# Legacy core baseline
+# What the legacy baseline measures
 
-`legacy-core.results.ndjson` was produced by `legacy-core.bench.ts` against the MobX-based
-`@clientdb/core` at `main@4bbf58b` (Node 22, plain Node with no jsdom, `--expose-gc`).
+`yarn bench` runs the current in-memory client. To put older measurements in parentheses beside the new ones, it also reads `legacy-core.results.ndjson` here and matches records by row count (`N`). It doesn't run the older client. An unpaired value means there was no matching measurement.
 
-| Rows | Create µs/row | Heap bytes/row | First indexed query | 100 indexed queries | 100 updates |
-|---|---|---|---|---|---|
-| 10,000 | 30.98 | 8,531 | 18.8 ms | 22.9 ms | 0.79 ms |
-| 50,000 | 30.47 | 8,517 | 116.8 ms | 372.8 ms | 0.39 ms |
-| 100,000 | 26.61 | 4,321* | 236.5 ms | 1,499.5 ms | 0.47 ms |
+`legacy-core.bench.ts` creates 100 parent rows, distributes `N` child rows among them and times creation, the first indexed count, 100 counts and 100 updates to one row. It estimates retained heap from the difference between two garbage collections. There's no network, Postgres, browser rendering or permission check in this workload.
 
-\* At 100k rows the heap delta is distorted by GC timing; the 10k and 50k figures are the reliable ones.
+## Compare like with like
 
-To reproduce:
+| Metric | Why the columns differ |
+| --- | --- |
+| Creation | The legacy script creates all `N` rows. The current script times at most 20,000 optimistic creates on a separate client. |
+| Heap | The legacy script measures after individual creates. The current client measures after bulk ingest, before hydrating all entities. |
+| Repeated counts | The legacy counts use a parent ID. The current counts also filter by name. |
+| Ingest, hydration and observed writes | Only the current runner times these paths separately. |
 
-```bash
-git worktree add /tmp/legacy main && cd /tmp/legacy && yarn install
-NS=10000,50000,100000 npx tsx --expose-gc <this repo>/bench/baseline/legacy-core.bench.ts
+## Reproduce only with a compatible legacy checkout
+
+The script imports an absolute `core/index` path for the older `createClientDb` and `defineEntity` APIs. It isn't a standalone benchmark of today's `@clientdb/core`. If you have the matching implementation and its dependencies, point a working copy of the script at that entry point. Run with `tsx` available and garbage collection exposed:
+
+```sh
+NS=10000,50000,100000 node --expose-gc --import tsx legacy-core.bench.ts
 ```
 
-(The script imports the legacy core from `/agent/repos/clientdb/core/index`; adjust the path to the worktree.)
+It prints one JSON object per size. Save stdout separately with the exact revision, machine and runtime. Don't overwrite the comparison input to test a branch. For a release comparison, run the same current workload against both the release and the branch under matching conditions.

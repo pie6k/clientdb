@@ -15,6 +15,22 @@ export function DocsShell({ nav, children }: { nav: NavSection[]; children: Reac
   const [open, setOpen] = useState(false);
 
   useEffect(() => setOpen(false), [pathname]);
+  useEffect(() => {
+    const sidebar = document.getElementById("docs-nav");
+    const current = sidebar?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (sidebar && current && sidebar.clientHeight) {
+      const top = current.getBoundingClientRect().top - sidebar.getBoundingClientRect().top;
+      if (top < 0 || top + current.offsetHeight > sidebar.clientHeight) {
+        sidebar.scrollTop += top - sidebar.clientHeight / 3;
+      }
+    }
+    if (!open) return;
+    function close(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [open, pathname]);
 
   return (
     <Layout>
@@ -31,7 +47,7 @@ export function DocsShell({ nav, children }: { nav: NavSection[]; children: Reac
             <ul>
               {section.pages.map((page) => (
                 <li key={page.href}>
-                  <NavItem href={page.href} data-active={pathname === page.href || undefined}>
+                  <NavItem href={page.href} onClick={() => setOpen(false)} aria-current={pathname === page.href ? "page" : undefined}>
                     {page.navTitle}
                   </NavItem>
                 </li>
@@ -137,8 +153,10 @@ const NavItem = styled(Link)`
   ${theme.motion.transition("colors")}
   ${theme.state.hover(`color: ${theme.color.text}; border-left-color: ${theme.color.textSecondary};`)}
 
-  &[data-active] {
+  &[aria-current] {
     ${theme.color.brand.asColor}
+    ${theme.color.brandTint.asBg}
+    border-radius: 0 ${theme.radius.sm} ${theme.radius.sm} 0;
     border-left-color: ${theme.color.brand};
     font-weight: 500;
   }

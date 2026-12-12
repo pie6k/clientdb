@@ -1,74 +1,42 @@
 ---
+navTitle: "What is clientdb?"
 title: "What is clientdb?"
-navTitle: "Introduction"
-description: "A data layer that makes your app feel instant, and lets you delete most of your API code."
+description: "clientdb is a TypeScript library that lets your app read and edit Postgres data as local objects."
 ---
 
-clientdb keeps each user's data **in their browser**, and keeps it **in sync with your Postgres**.
+Your server sends each person the rows they're allowed to read. Your app queries a local copy, so opening another view of the same data doesn't have to wait for a request. Edits appear immediately and sync back through your server.
 
-That one idea changes how you build an app:
+[Try two clients →](/docs/try) · [Use Next.js and Postgres](/docs/quick-start)
 
-- **Your UI reads data like local variables.** The data is already on the device, so there's nothing to fetch and no spinner per component. Lists, filters and counts are instant, even with 100,000 items. You choose which data loads up front; the rest arrives the first time something reads it.
-- **Your UI writes data like local variables.** A change shows on screen immediately and is saved in the background. Undo comes for free.
-- **Your backend shrinks to one file.** Instead of an API route for every read and write, you describe who may see and change what, once. clientdb enforces it on the server for every request.
-- **Everyone stays up to date.** When someone changes something, everyone else who can see it gets the change, in every open tab and device. When someone loses access, the data disappears from their devices too.
+<DataFlow />
 
-```tsx title="A component, start to finish"
-import { live, useLive } from "@clientdb/react";
-import { db, type Todo } from "@/sync/db";
+## One edit, two views
 
-function Todos({ projectId }: { projectId: string }) {
-  const todos = useLive(() => {
-    return db.todo.where({ projectId }).orderBy("createdAt", "desc").all;
-  });
-  return todos.map((todo) => {
-    return <TodoRow key={todo.id} todo={todo} />;
-  });
+Imagine a project page with a checklist and an open count in the sidebar. Check off a task and both need to change. With a [configured client](/docs/quick-start#keep-the-checklist-between-reloads), both read the same objects:
+
+```ts
+import { db } from "@/sync/db";
+
+const open = db.todo.where({ done: false });
+const task = open.first;
+if (task) {
+  task.update({ done: true });
+  console.log(open.count);
 }
-
-const TodoRow = live(({ todo }: { todo: Todo }) => {
-  return (
-    <input
-      value={todo.title}
-      onChange={(event) => {
-        todo.update({ title: event.target.value });
-      }}
-    />
-  );
-});
 ```
 
-No `fetch`, no API route, no cache keys. The rename is checked against your permissions on the server, and every teammate looking at the list sees it.
+The task leaves `open` immediately. A [React component](/docs/client/reactivity) reading the count can update in the same render cycle as the list. You don't have to predict which requests to invalidate. If the server refuses the edit, clientdb rolls it back in both places.
 
-## It works with what you have
+## Where clientdb fits
 
-- **Postgres**, any provider (Neon, Supabase, RDS, local). Your data stays in your tables.
-- **Prisma**: your `schema.prisma` stays the source of truth. clientdb reads your models from it.
-- **Next.js**: one route handler serves everything. It runs on serverless hosts like Vercel with no background process.
-- **React** (with or without MobX), and a native **Swift** client for iPhone and Mac.
+Your app keeps its sign-in flow, database and server code. Add a shared schema for the data you want on devices, server-side rules for who can see and edit it, and a sync route. Existing writes from Prisma or SQL reach clients through Postgres triggers.
 
-There's no hosted service and nothing to sign up for. clientdb is a library that runs in your app.
+You decide how much to keep locally. A small checklist can load in full. For a long history, [load a project at a time](/docs/guides/load-modes) or ask the server for a page of matches. Local reads only know about rows the device has received.
 
-## When it's a good fit
+## Start with one screen
 
-clientdb shines in apps where people work with their own or their team's data and expect it to feel fast: project tools, CRMs, dashboards, editors, internal tools. The approach is inspired by apps like Linear, which feel instant because the data is already on your device.
+- **[Try two clients in Node](/docs/try)** — edit offline and see exactly when the second client catches up. No Postgres needed.
+- **[Build a shared checklist in Next.js](/docs/quick-start)** — run the same idea against Postgres with memberships, React and persistence.
+- **[Add sync to an existing app](/docs/thinking-in-clientdb)** — pick a read-only screen, keep your mutations and roll out edits separately.
 
-It's less of a fit for public, content-heavy sites (a blog, a store catalogue) where every visitor sees the same pages and there's nothing personal to keep locally.
-
-## Where to go next
-
-<Cards>
-  <Card href="/docs/how-it-works" title="How it works, in 5 pictures">The whole model in two minutes.</Card>
-  <Card href="/docs/quick-start" title="Quick start">Add clientdb to your existing Next.js + Prisma app.</Card>
-  <Card href="/docs/public-api-overview" title="API overview">Every part of the API in one example app.</Card>
-  <Card href="/docs/server/permissions" title="Permissions">Who may see and change what.</Card>
-  <Card href="/docs/client/queries" title="Reading data">Queries, relations and live updates in React.</Card>
-</Cards>
-
-<Callout type="tip" title="Using an AI assistant?">
-The docs are available as plain text for LLMs: [/llms.txt](/llms.txt) (an index) and [/llms-full.txt](/llms-full.txt) (every page). Each page also has a "Copy page as Markdown" button.
-</Callout>
-
-<Callout type="note" title="Install">
-The packages are on npm: `npm install @clientdb/client @clientdb/server`, and the rest are listed in [Installation](/docs/installation). The client packages are Apache-2.0; the server engine is FSL-1.1-ALv2, which allows running it as the backend of your own app.
-</Callout>
+Already building? [Look up a method or option](/docs/public-api-overview), or [diagnose a missing update](/docs/troubleshooting).

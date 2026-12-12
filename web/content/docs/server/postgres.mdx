@@ -1,105 +1,103 @@
 ---
-title: "Postgres, Neon and serverless"
-navTitle: "Postgres and Neon"
-description: "Runs on any Postgres 14+, including Neon with scale-to-zero and branch restores. Pooling, schema clientdb and the capture triggers, writes from your server, tenancy, row-level security and the snapshot cache."
+navTitle: "Run Postgres"
+title: Running clientdb in production
+description: Choose a serverless or live deployment, budget Postgres connections, manage retention and diagnose delayed sync.
 ---
 
-## Any Postgres, Neon included
+When a teammate checks a todo, Postgres commits the edit and captures the change in the same transaction. An engine then adds that change to the ordered sync log. How quickly another device sees it depends on **when the log advances** and **when that device asks for changes**.
 
-The engine needs no logical replication and no extensions: one trigger per synced table, a queue table and advisory locks are enough. A write that finds the queue empty sends one `pg_notify` on commit, which wakes `engine.start()` (it listens on its own connection); while the queue holds changes, writes send none, so a burst of writes costs one notification. Inline sequencing doesn't need it. It works on Neon, including scale-to-zero and branch restores, and on any managed Postgres.
+## Choose a deployment
 
-## Serverless (Vercel and similar)
+| Deployment | What advances the log | How a device catches up |
+| --- | --- | --- |
+| Serverless HTTP | The Fetch handler processes captured changes during requests by default. No resident worker required. | Pulls on startup, focus, after writes and periodically while visible. |
+| Long-running Node | `createSyncServer` starts the engine loop. Inline processing remains on by default. | `live: true` receives updates over a socket; HTTP still serves downloads and queries. |
+| Serverless app plus live host | A Node process follows the same database. The app issues short-lived sync tokens. | HTTP stays on the app origin; `live.url` points at the other host's base path. |
 
-- Use the **Node.js runtime** (the default for route handlers; `pg` needs TCP). On serverless hosts the engine keeps its pool small (5 connections, 10 elsewhere).
-- Request-time locks are transaction-scoped, so a **transaction-mode pooler** (Neon's pooled URL, PgBouncer) works for the route handlers.
-- `engine.migrate()` takes a session advisory lock, so it needs a **direct connection**: `DIRECT_URL`, Prisma's convention, or the `directUrl` option. A pooler URL is refused with a message saying so. Long-running WebSocket servers should use a direct connection too.
+Use the [HTTP and WebSocket examples](/docs/transports/http) to wire these up. For HTTP only, a nightly import can commit while no server process is running. The next sync request processes captured changes. If large imports routinely build up, run a background engine rather than making the next visitor process the backlog.
 
-```ts title="src/sync/engine.ts"
-import { createEngine } from "@clientdb/server";
-import { permissions } from "./permissions";
+## Prepare Postgres
 
-// DATABASE_URL may be the pooled URL; migrate() uses DIRECT_URL
-export const engine = createEngine({ permissions });
-```
+1. Give the deployment role permission to create the `clientdb` schema, functions and triggers, and to manage native tables if applicable. External writers also need the privileges used by the capture triggers. Test a write as the actual application role.
+2. Run the [migration dry run](/docs/server/migrations) on the target database. Check new trigger installations, schema changes and pruning counts. Run the release migration with the new code ready, then serve with `setup: "verify"` if you manage setup separately.
+3. Test a write through the app and one through your existing SQL or ORM path. Confirm that another project member receives both and a nonmember receives neither.
 
-```bash
-DIRECT_URL=postgres://…direct… npx clientdb migrate src/sync/engine.ts
-```
+### Connections and poolers
 
-## Schema `clientdb` and the capture triggers
+Budget connections across processes, including concurrent serverless instances. URL-based engines open a pool on demand with a maximum of 10 connections, or 5 when a Vercel, AWS Lambda, Netlify or Azure Functions environment marker is detected. Pass a `pg.Pool` as `database` to control the limit yourself. Reuse the engine across requests.
 
-clientdb keeps its bookkeeping in its own Postgres schema, `clientdb`, so it never touches your tables' DDL or your Prisma schema. The engine creates it, and installs one capture trigger per synced table, when it first starts (`setup: "auto"`, the default); `npx clientdb setup <module>` does the same from a deploy step, and `--print-sql` prints the SQL for a migration of your own (then create the engine with `setup: "verify"`, which checks and refuses to serve until it matches).
+Transaction pooling works for inline log processing. Three activities need a connection that stays on the same Postgres session:
 
-| Table | Holds |
-|---|---|
-| `clientdb.changes` | the capture queue: each changed row's old and new values, written by the trigger in your write's transaction |
-| `clientdb.log`, `clientdb.head` | the sync log in commit order, drained from the queue, with each action's routing tokens and interest addresses. `created_at` lets `retention.log` prune it, and each entry's random `nonce` lets a server restored from a backup (or a Neon branch restore) tell positions from before the restore: devices past it load afresh, keeping their unsent writes |
-| `clientdb.transactions` | the ids of applied device transactions and the head each was applied at, so a resend applies once; pruned after `retention.transactions`, which moves `head.transactions_horizon` (see [At most once](/docs/server/conflicts#at-most-once)) |
-| `clientdb.viewer_tokens` | each viewer's viewer-side [tokens](/docs/server/access-plan#tokens) (memberships, explicit groups), updated in the drain step of the change that grants or revokes them |
-| `clientdb.plan` | the [access plan](/docs/server/access-plan) the engine serves; a different plan at startup is announced to clients, which revalidate |
-| `clientdb.version`, `clientdb.migrations` | the storage version, and the [data migrations](/docs/server/migrations) applied |
+- `engine.migrate()` holds a session lock and can open a separate pool from `DIRECT_URL` or `directUrl`. Leave room for the lock connection and another connection to execute work.
+- Standalone `setup()` and automatic installation use the configured database pool. With a transaction pooler, run migration separately and use `"verify"` for the runtime.
+- `engine.start()` keeps one connection checked out for a session lock and `LISTEN`. Use a session-capable runtime pool with additional connections for requests. `DIRECT_URL` alone doesn't change the live connection.
 
-The trigger function is versioned: an engine that needs a newer one reinstalls it (or, with `setup: "verify"`, says so). A trigger dropped by hand is reinstalled by the next setup and reported by `verify`.
+Multiple live processes can share the database. One holds the background processing lock; the others follow the log for their own sockets and can take over. Inline processing coordinates through Postgres too. Don't disable `inlineSequencing` without an active background process.
 
-With a TypeScript schema (no Prisma), `engine.migrate()` also creates one table per model.
+### Tenant boundaries
 
-## Writes from your server
+With native tables, set `tenant` from verified [session data](/docs/server/auth). `rowLevelSecurity: true` installs a Postgres tenant policy on native model tables and `clientdb.viewer_tokens`. Use a role without superuser or RLS bypass privileges. Treat `"*"` as reserved for cross-tenant system work. Continue to define viewer permissions within each tenant.
 
-Every write to a synced table syncs, whoever makes it: Prisma Client, raw SQL, a script, another service, a cascade inside Postgres. The capture trigger records the row's old and new values in `clientdb.changes` in the same transaction, and the drain step turns them into log entries. So your server code makes no clientdb calls:
+Mapped tables use only the default tenant. If your Prisma tables hold multiple organizations, express that boundary in your application's schema and permissions.
+
+## Check the network path
+
+Forward the whole sync prefix, including `OPTIONS` when using CORS. Preserve `Authorization`, `ClientDB-*` headers, the public host and browser origin. Don't cache responses or buffer the entire NDJSON stream before forwarding it. Align upstream request limits with `bodyLimit` (default 16 MiB). A device returning from offline use can have a substantially larger request than a single edit.
+
+For live updates, forward upgrades on `/api/sync/live` and allow idle connections to survive the server's 25-second ping interval. Use TLS and redact cookies, bearer credentials and token query parameters from logs.
+
+## Choose how long to keep history
+
+`retention` controls three different kinds of data. Set it on every engine that can prune the same database.
 
 ```ts
-await prisma.member.update({ where: { id }, data: { role: "admin" } }); // syncs on its own
+import { createEngine } from "@clientdb/server";
+import { permissions } from "@/sync/permissions";
+
+export const engine = createEngine({
+  permissions,
+  setup: "verify",
+  retention: { log: "30d", transactions: "120d" },
+  hooks: {
+    onWriteRejected(event) {
+      console.warn("Write refused", event.code, event.model, event.operation);
+    },
+    onAccessRemoved(event) {
+      console.info("Access removed", event.reason, event.tokens.length);
+    },
+  },
+});
 ```
 
-- A statement that changes more than `bulkRows` rows of one table (default 1,000) is captured as one bulk marker: the log gets one `invalidate` of the model, and clients revalidate what they hold of it instead of receiving every row. A `TRUNCATE` is one too.
-- A membership change (a `member` row, a role) recomputes the affected viewer's tokens in the same drain step, so rows arrive on or leave that viewer's devices.
-- `serverOnly` models are captured too, because rules read them.
-- An update that changes only columns the schema doesn't sync (columns `fromPrisma` omits, such as upload progress or a last-seen time) records nothing, row by row or in bulk, so busy server-only columns cost the engine nothing. A column the schema syncs counts, so `@updatedAt` on the same model makes every Prisma update sync: omit `updatedAt` too when only server columns change often.
-- `engine.systemWrite(operations)` writes through the engine instead, with validation, `updatedAt` stamping and archive handling, for code that has no Prisma client.
+| Option | Default | After pruning |
+| --- | --- | --- |
+| `log` | `"30d"` | Devices behind the retained history recheck their saved rows instead of replaying every change. Minimum `"1h"`. |
+| `transactions` | Longer of `"90d"` and `log` | The server forgets old applied IDs. It refuses a resend as `Stale` if it can't exclude a previous commit. Must be at least `log`. |
+| `archived` | Keep indefinitely | Permanently delete old archived rows. Deletes sync. Restricting references can keep rows; review cascades before enabling this. |
 
-Writes the triggers can't see (a session that disables triggers with `session_replication_role = replica`, a restore of a table dump) don't sync. For a few known rows, a client with the `forceSync` session permission can read them again ([Force sync](/docs/guides/force-sync)); for anything larger, run a bulk update through Postgres (which logs an invalidation), or let the client revalidate.
+Use positive durations in hours or days, such as `"12h"` or `"45d"`. Invalid periods throw during engine creation. A running engine schedules pruning hourly. For serverless-only deployments schedule a job that calls `engine.prune()`; the CLI's `migrate` command also prunes.
 
-## Tenancy
+```ts
+import { engine } from "@/sync/engine";
 
-Engine-owned tables are multi-tenant: every row, log entry and viewer's tokens carry a tenant. Your session callback sets it, `session: async (request) => { return { viewer: user.id, tenant: user.orgId }; }`, and bootstraps, pulls, tokens and the log are all scoped by it. Server writes name it: `engine.systemWrite(operations, { tenant })`.
-
-Prisma tables use a single tenant, and you never pass one: the engine refuses a session or write naming another tenant, loudly, rather than serve the one set of rows to both. Teams or workspaces inside your app are separated by your permission rules.
-
-## Row-level security
-
-With `rowLevelSecurity: true`, every engine transaction sets `clientdb.tenant`, and Postgres policies keep queries inside that tenant, as defense in depth.
-
-```ts title="src/sync/engine.ts"
-import { createEngine } from "@clientdb/server";
-import { permissions } from "./permissions";
-
-export const engine = createEngine({ permissions, rowLevelSecurity: true });
-
-// your own queries, with the same guard
-export async function todoCount(tenantId: string) {
-  return engine.withTenant(tenantId, async (client) => {
-    const result = await client.query("SELECT count(*) FROM m_todo");
-    return Number(result.rows[0].count);
-  });
+export async function pruneHistory() {
+  const { logEntries, transactions, archived, archivedKept } = await engine.prune();
+  return { logEntries, transactions, archived, archivedKept };
 }
 ```
 
-<Callout type="warning">
-Run the engine as a non-superuser role: superusers bypass row-level security. It applies to engine-owned tables only.
-</Callout>
+The first two values are counts. The last two are counts by model. `await engine.migrationPlan()` includes a `prune` estimate; it can count archived rows that a restricting relation will keep.
 
-## Snapshot cache
+## Diagnose a missed edit
 
-Bootstraps can be served from an optional `snapshotStore`: `MemorySnapshotStore`, `FsSnapshotStore`, or your own (for example object storage). It holds the rows in chunks per (tenant, model, token), shared by every viewer holding the token, and read again once a write touches them.
+| Symptom | First check |
+| --- | --- |
+| A member sees the edit only after focus or manual sync | Confirm the client enabled `live`, the upgrade reached the correct host and that host started the engine. Polling alone has a delay. |
+| SQL changes commit but clients stay behind | Check the writer's database, mapped columns and tenant. Verify capture triggers with the release's migration plan. If inline processing is off, check the background process. |
+| A large import takes several syncs | `sequenceNow()` processes at most 20 batches of 500 captured changes by default. Large single statements can instead trigger revalidation. Watch whether `clientdb.changes` drains and `clientdb.head` advances. |
+| Only one viewer is missing a row | Check current membership, claims, load coverage and [read rules](/docs/server/permissions). A successful write doesn't grant read access. |
+| Requests return 503 | `NotMigrated` points to setup or a release mismatch. Inspect `await engine.servingProblem()` on the serving release. For `Unavailable`, check connectivity, contention and whether an old process is still serving. |
 
-```ts
-import { createEngine, FsSnapshotStore } from "@clientdb/server";
+Use the handler's `onError` for server and stream failures and the engine hooks for ordinary permission outcomes. Hooks omit row contents but session data can still be sensitive. A lost connection isn't evidence that a transaction failed; preserve the original IDs on retry.
 
-const engine = createEngine({ permissions, snapshotStore: new FsSnapshotStore("/var/cache/clientdb") });
-```
-
-In the benchmark, an admin's 25,000-row bootstrap over HTTP took 187 ms cold and 126 ms from a warm cache.
-
-## What each write costs
-
-Your rows, plus one queue row per changed row in `clientdb.changes`, inserted by the capture trigger once per statement (so bulk updates stay set-based, and a statement over `bulkRows` rows inserts one marker), and later one log row per change, written by the drain step outside your transaction. Measured costs are on the [benchmarks](/docs/reference/benchmarks) page.
+Back up the model tables and sync state together. After a restore, a device may name a position that the restored log never issued. The [protocol](/docs/reference/protocol) distinguishes that reset from ordinary pruning. Let the client recover its pending edits rather than clearing local storage as a first step.

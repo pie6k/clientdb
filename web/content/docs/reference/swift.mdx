@@ -1,0 +1,443 @@
+---
+navTitle: "Swift API"
+title: Swift API reference
+description: Look up ClientDB, generated entities, local and server queries, SwiftUI observation, transactions, SQLite storage, sync options and errors.
+---
+
+Use this page with the [Swift setup guide](/docs/swift). Examples assume generated `User`, `Project`, `Member` and `Todo` models. The database, entities, queries and mutations are main-actor isolated. Keep a strong reference to the database for as long as you use them.
+
+| If you need to… | Start with |
+| --- | --- |
+| Read a todo by ID | `db.todos[id]` |
+| List one project's todos | `project.todos.rows` |
+| Wait for a lazy list | `try await project.todos.preload()` |
+| Page through server results | `db.todos.query(where:sortedBy:_:limit:)` |
+| Save a change immediately | `try todo.update { changes in changes.done = true }` |
+| Hold edits until Save | `todo.edit(_:)`, `todo.save()`, `todo.revert()` |
+| Confirm one write | `try await mutation.confirmed()` |
+| Catch up with other writers | `try await db.sync()` |
+| Wait for local storage only | `await db.flushStorage()` |
+
+The published Swift package tag is `0.9.2`. The `LiveQuery.count` note below distinguishes the development branch’s behavior from code you can use across versions.
+
+## Packages and model generation
+
+The package URL is `https://github.com/pie6k/clientdb`. The manifest uses Swift tools 6.0 and declares iOS 17 and macOS 14 as minimums.
+
+| Product | Purpose |
+| --- | --- |
+| `ClientDB` | Database, entities, queries, mutations, Observation, SwiftUI integration and network sync |
+| `ClientDBCore` | `Schema`, `Claim`, `JSONValue`, `CoreError`, `TransactionRejection`, protocol types and the in-memory `Replica` |
+| `ClientDBSQLite` | Optional `SQLiteStorage` backed by GRDB |
+| `ClientDBPlugin` | Build tool for Swift package and Xcode targets |
+| `clientdb-codegen` | Standalone generator if you don't use the plugin |
+
+### ClientDBPlugin and clientdb-codegen
+
+Give the plugin one `clientdb.schema.json` among the target's inputs. It looks for that filename and generates `ClientDBModels.swift` in its build directory. The input is JSON from `exportSchema(schema)` in `@clientdb/schema`, format `clientdb.schema`, version `2`. See [schema export](/docs/reference/schema).
+
+For manual generation, run `swift run clientdb-codegen clientdb.schema.json ClientDBModels.swift` from a checkout of the package with the input file at that path. Add the output to your target instead of running the plugin there. The CLI accepts an input path followed by an output path and an optional `--access public` or `--access internal`. The default is `public`.
+
+### Schema and Entity
+
+`Schema.generated` embeds the exported schema in Swift. `Schema(json:)`, `Schema(data:)` and `Schema(ir:)` parse a string, `Data` or `JSONValue` at runtime; they don't generate Swift types. Use `schema["todo"]` for optional `ModelMeta`, `schema.models` and `schema.relations` for the definitions, and `schema.manifest` for the client model hashes. `schema.id` identifies that manifest during sync. It is distinct from the export's `schema.hash`.
+
+Each client model generates an observable final class conforming to `Entity` and `Identifiable`, a nested `Insert` and `Changes`, and a `ModelCollection` property on `ClientDB`. Server-only models and relations to or from them have no generated model API. `Todo.modelName` is `"todo"`; `Todo.fieldNames` maps stored key paths to field names.
+
+| Schema kind | Swift value |
+| --- | --- |
+| `id`, `uuid`, `string` | `String`, including any ID prefix |
+| `decimal` | `String` to preserve decimal digits |
+| `number` | `Double` |
+| `boolean` | `Bool` |
+| `timestamp` | `Date`, encoded as epoch milliseconds |
+| `enum` | A nested string-backed `FieldEnum`, such as `Member.Role` for an enum field named `role` |
+| `json` | `JSONValue` |
+
+Nullable fields are optional. A restricted field is also optional on the entity: `user.isHidden(\.email)` distinguishes a hidden email from an ordinary `nil` if your schema restricts that field. A database-generated field is read-only and can be `nil` until the server returns its value.
+
+`FieldValue` defines `init(json:)` and `json` for converting field values. `JSONValue.decode(_:)` constructs a `FieldValue`. Field decoding is lenient, not input validation. Extend generated classes in a separate file; use `update` or `edit` to change data, never direct property assignment.
+
+## ClientDB initialization and lifecycle
+
+`ClientDB(schema:clientId:environment:undoLimit:readOnly:load:)` creates a synchronous in-memory database without sync or a storage adapter. `clientId` defaults to a fresh ID. This initializer suits previews and tests.
+
+`ClientDB.open(schema:storage:sync:environment:undoLimit:readOnly:load:eviction:)` is `async throws` and returns a `ClientDB`. It restores the stored identity, rows, session and pending transactions, then starts sync if configured. It can return before the first network response.
+
+| Argument | Default | Effect |
+| --- | --- | --- |
+| `schema` | Required | Use `.generated` with generated entities. |
+| `storage` | `MemoryStorage()` | Pass `SQLiteStorage` for persistence across launches. |
+| `sync` | `nil` | Pass `SyncOptions` to connect. Without sync, writes can stay pending indefinitely. |
+| `environment` | `.live` | Clock and ID source. `ClientEnvironment(now:newId:)` takes sendable closures returning epoch milliseconds as `Double` and an ID as `String`. |
+| `undoLimit` | `100` | Number of undo entries to retain for ordinary transactions. |
+| `readOnly` | `false` | Refuse local writes even when the server would allow them. Previews still work. |
+| `load` | `.schema` | Which models to download in full. |
+| `eviction` | `nil` | Optional target for rows kept in memory. Incompatible with `.all`. |
+
+`db.schema`, `db.clientId`, `db.isReadOnly`, `db.load` and `db.eviction` expose the configuration. `clientId` identifies the local database, not a signed-in user. `db.replica` exposes low-level state for diagnostics; use the database API for writes so observers, storage and sync receive the changes.
+
+### ready, sync, settled, flushStorage, close and clear
+
+| Call | What it waits for |
+| --- | --- |
+| `try await db.ready()` | A restored sync position or the initial load. Returns immediately without sync. Can throw if the initial session or schema is refused. Doesn't wait for lazy reads or a fresh pull of cached data. |
+| `try await db.sync()` | A pull started after the call, or a checkpoint on the live socket. Sends pending writes and catches up with prior server commits. Throws `SyncError.notConnected` without sync. |
+| `await db.settled()` | Confirmation or rejection of every transaction pending at the call. Doesn't throw for rejection. Use `mutation.confirmed()` for a specific outcome. |
+| `await db.flushStorage()` | Completion of queued local storage operations. Errors go to `onError`; this doesn't wait for the network. |
+| `await db.close()` | Stops sync and drains queued storage work. Preserves persisted rows and pending transactions for a later `open`. |
+| `await db.clear()` | Clears rows, session, pending writes, drafts, previews and undo history, wipes storage and rewrites the client identity. Configured sync starts over. |
+
+Use a separate storage file per account. An offline launch can show the previously verified session before the server answers. When the server reports a different viewer, the client clears the old viewer's data. Pending writes discarded by a clear are rejected with `AccessLost`. Change or remove credentials before calling `clear()` so the next sync doesn't reload the same account.
+
+## Session, viewer and claims
+
+Reading `db.session` in a view tracks changes to the session. The returned `ClientSession` is a snapshot of what the server last verified, possibly restored from storage. It doesn't grant permission to perform a write; [the server checks the rules](/docs/server/permissions).
+
+| Member | Meaning |
+| --- | --- |
+| `db.session.viewer` | `SessionViewer?` with `model` and `id`. `nil` for anonymous or not yet known. |
+| `db.session.viewerId` | The viewer's `String?` ID, even if the user row isn't loaded. |
+| `db.viewer(User.self)` | The viewer's `User?` entity. Returns `nil` for a different viewer model or a missing row. |
+| `db.session.readOnly` | `true` if either the client configuration or the verified session forbids writes. Anonymous sessions are read-only. |
+| `db.session.claims` | `[String: ClaimValue]` containing `.granted` or `.value(String)` for set claims. |
+| `db.session.claim(_:)` | Reads a typed `Claim` by the name declared on the server. |
+
+For example, if [your session callback](/docs/server/auth) sets a `currentProject` UUID claim, use it to select a project. `Claim("staff")` reads a Boolean and defaults to `false`. Both `.uuid()` and `.string()` read `String?` and default to `nil`.
+
+```swift
+import ClientDB
+import ClientDBCore
+
+@MainActor
+func selectedProject(in db: ClientDB) -> Project? {
+    let currentProject = Claim("currentProject").uuid()
+    guard let projectId = db.session.claim(currentProject) else { return nil }
+    return db.projects[projectId]
+}
+```
+
+## ModelCollection and relations
+
+`db.todos` is shorthand for `db.collection(Todo.self)`. The same database reuses a held entity for a given model and ID. A lookup and a relation can therefore return the same object.
+
+| Expression | Result |
+| --- | --- |
+| `db.todos[id]`, `db.todos.get(id)`, `db.get(Todo.self, id)` | `Todo?`. A missing lazy row triggers a load when connected. `nil` alone doesn't distinguish loading, deletion and lack of access. |
+| `db.todos.all` | `LiveQuery<Todo>` excluding archived rows by default. |
+| `db.todos.archived` | A live query for archived rows on models with archiving or cascading parents. |
+| `db.todos.count` | Visible rows already on this device, including archived rows. Doesn't trigger a lazy load. |
+| `db.todos.where(…)`, `.sorted(by:…)`, `.limit(…)` | Start a local live query. |
+| `db.todos.query(where:limit:)` | Start a paged server query. |
+| `todo.project`, `todo.author` | Optional forward relations, looked up by `projectId` and `authorId`. Even a required foreign key can point to a row not available locally. |
+| `project.todos`, `project.members` | Inverse relations. Each is a live query by the child's foreign key. |
+
+`todo.exists` becomes false when the row is deleted or no longer visible. Check it before displaying an entity held by a detail screen. `todo.isArchived` includes archiving inherited through a cascading parent. `todo.isDirty` means there are draft edits; `todo.hasPendingWrites` means a transaction is awaiting an answer.
+
+## Query, Predicate and LiveQuery
+
+`Query<Todo>` is a reusable, hashable query description. Start with `Query<Todo>()`, `.all` or `.where(…)`. `db.live(query)` returns a `LiveQuery<Todo>`; `db.live()` defaults to all rows of the inferred type. Equivalent queries share an object while someone holds it. Both types expose `spec`, a `QuerySpec` containing `model`, `clauses`, `order`, `limit` and `archived`.
+
+```swift
+import ClientDB
+
+@MainActor
+func openTodos(in project: Project, matching text: String) -> LiveQuery<Todo> {
+    return project.todos
+        .where(\.done == false, .contains(\.title, text, caseInsensitive: true))
+        .sorted(by: \.title)
+        .limit(20)
+}
+```
+
+### Filtering and ordering
+
+`where` combines predicates with AND. Chaining `where` adds conditions. Use key paths to stored fields, not relations or computed properties. The typed API checks Swift types, but an unsupported field, operator or sort can still fail a precondition when building the query.
+
+| Predicate | Matches |
+| --- | --- |
+| `\.done == false` | Equality. Compare optional fields with `nil` to match null. |
+| `.oneOf(\.projectId, projectIds)` | A value in the array. A null only matches if the list contains null. |
+| `\.title >= "M"` | `>`, `>=`, `<`, `<=` on comparable values. Null never matches a range. |
+| `.contains(\.title, text)` | A substring. `.startsWith` and `.endsWith` match a prefix or suffix. All three accept `caseInsensitive: true`, default `false`, on `String` and `String?`. |
+| `.or([\.done == false], [\.authorId == viewerId])` | At least one array of predicates must match in full. Don't nest `.or`. |
+
+Booleans support equality and membership. Numbers, timestamps and decimals also support ranges. Decimal fields preserve their digits as strings, but local comparisons convert them to `Double`. Don't rely on those comparisons to distinguish high-precision decimals or use string search on decimal fields. JSON fields can't be filtered or sorted.
+
+`sorted(by: \.title, .ascending)` appends a sort key. The direction defaults to `.ascending`; `.descending` reverses it. Repeating a key moves it to the end with the new direction. Ties break by ascending ID, also the default order. Ascending sorts put null first. `archived(.exclude)` is the default; `.include` keeps both and `.only` selects archived rows where archiving applies.
+
+### Rows, limits and counts
+
+`rows` returns the current `[Todo]`. `first`, `last`, `isEmpty` and `count` also read the query and can start a lazy load. `limit(_:)` takes a nonnegative count; `limit(0)` shows no rows. It limits what you see locally, not how many rows the device fetches.
+
+For code targeting the published `0.9.2` package, keep the unlimited query and read the limited array's count explicitly:
+
+```swift
+import ClientDB
+
+@MainActor
+func checklistCounts(for project: Project) -> (shown: Int, matching: Int) {
+    let openTodos = project.todos.where(\.done == false)
+    let firstPage = openTodos.limit(20)
+    return (firstPage.rows.count, openTodos.count)
+}
+```
+
+**In the source checkout (unreleased):** `firstPage.count` counts the limited result, just like `firstPage.rows.count`. `firstPage.limit(nil).count` counts all matches. Observing `count` alone doesn't invalidate the view when rows reorder or change places without changing the result size. Neither count includes rows the device hasn't loaded.
+
+### LoadMode, QueryStatus and preload
+
+| `load` | Initial download |
+| --- | --- |
+| `.schema` | Models marked eager in the schema. Other models load on demand. |
+| `.lazy` | Session and sync metadata only. All models load on demand. |
+| `.all` | All client models the session can read, including ones marked lazy. |
+
+The server can cap the allowed load mode. A session allowing `.schema` also allows `.lazy`, but not `.all`. A refusal to load stops the initial sync with `SyncError.notAllowed(permission: .load, …)`.
+
+On a lazy model, a top-level equality on a load key can narrow the download to one ID, a unique field value or a foreign key value. `project.todos` loads the readable todos for that project. `db.todos.where(\.done == false).limit(20)` can load the whole model. Additional conditions filter locally. An ordinary index isn't necessarily a load key. Reads in the same main-actor turn are batched.
+
+| `LiveQuery.status` | Meaning |
+| --- | --- |
+| `.partial` | Some rows may be missing. Reading results requests them if sync is configured. |
+| `.loading` | The fetch is in progress. `isLoading` also covers a fetch scheduled in this turn. |
+| `.complete` | No additional lazy load is needed. For eager models, wait for `db.ready()` before treating an empty list as final. |
+| `.failed(message)` | The last request failed. Call `try await query.preload()` to retry. |
+
+Reading `status` alone doesn't start a local query's fetch. `preload()` waits for the needed rows without reading `rows` and returns immediately if already covered. If a fetch is necessary but no sync client is configured, it throws `SyncError.notConnected`.
+
+### Eviction
+
+`eviction: .maxRows(10_000)` sets a positive target, not a hard cap. The client drops the least recently used loads as units, such as a project and its eager children or a search's pages. Eager models, pending writes, drafts and data still held by entities or queries can keep the total above the target. A later read can fetch evicted data again. `load: .all` with eviction throws `CoreError` with code `.validation`.
+
+## ServerQuery and pagination
+
+Use a `ServerQuery` when a search should download a page instead of loading every todo to filter on the device. The server must allow the model, fields and operators in its [query rules](/docs/reference/permissions). The page size must be positive and no greater than `query.maxLimit`. The server won't sort by a restricted field.
+
+```swift
+import ClientDB
+
+@MainActor
+func searchTodos(in db: ClientDB, project: Project, text: String) async throws -> ServerQuery<Todo> {
+    let results = db.todos.query(
+        where: \.projectId == project.id, .contains(\.title, text, caseInsensitive: true),
+        sortedBy: \.title,
+        limit: 20
+    )
+    try await results.preload()
+    return results
+}
+```
+
+`query(where:limit:)` orders by ID. `query(where:sortedBy:_:limit:)` takes one stored field and an optional `.ascending` or `.descending` direction, then breaks ties by ID. Retain the result to keep its pages. Equal requests share a query while held.
+
+| Member | Behavior |
+| --- | --- |
+| `request` | The original `QueryRequest`. |
+| `rows`, `count`, `first`, `last`, `isEmpty` | Live local matches up to the loaded boundary, capped at the page size times pages loaded. Before the first answer, at most one page of cached matches. |
+| `status`, `isLoading` | Reading status or results schedules the first request. Cached matches can give `.partial` while waiting. `.complete` means the server answered, even if there are more pages. |
+| `hasMore` | The last answer included a cursor for another page. |
+| `try await results.preload()` | Ask now if unanswered or stale, including retry after a failed first request. |
+| `try await results.loadMore()` | Fetch the next page, or the first if none has loaded. Does nothing after the final page. |
+| `try await results.refresh()` | Request the loaded pages again, starting at the beginning. |
+
+Handle errors from the async calls directly. A refresh or next-page failure can leave earlier rows and `.complete` visible. Without a sync client, `preload()` and `refresh()` return without a network request. When access changes, held answered queries ask again.
+
+## SwiftUI and Observation
+
+Inject the database with `.environment(db)`. `@Live` exposes an array and projects the underlying `LiveQuery` through `$` so the view can read its status or preload it. A view reading `todo.title` observes that field; a field edit that leaves query membership and order unchanged doesn't require a new result array.
+
+```swift
+import ClientDB
+import SwiftUI
+
+@MainActor
+struct ProjectList: View {
+    @Live(Query<Project>.all.sorted(by: \.name)) private var projects: [Project]
+
+    var body: some View {
+        List {
+            ForEach(projects) { project in
+                Text(project.name)
+            }
+            if $projects.isLoading {
+                ProgressView()
+            }
+        }
+    }
+}
+```
+
+Use `@Environment(ClientDB.self)` to read the database directly. `.syncsOnForeground(db)` requests a sync when the scene becomes active. It doesn't configure a server or replace the initial `open`.
+
+## Inserts, updates and deletes
+
+`try db.todos.create(insert)` returns the new `Todo` immediately. To obtain a `Mutation` for a create, use `db.transaction` and `transaction.create(Todo.self, insert)`.
+
+`Todo.Insert` puts optional `id` first when you can supply one, then required fields in schema order, then optional arguments. Omitting `id` normally generates a UUIDv7 with the schema's prefix, if any. A model with `idFrom` derives its ID by joining the key values with `|` and has no `id` argument. Leaving an optional insert argument `nil` omits it: defaults apply before nullable fields fall back to null. Swift can't execute a TypeScript function default; supply the value for a required field.
+
+| Call | Effect |
+| --- | --- |
+| `try todo.update { changes in … }` | Records assignments through `inout Todo.Changes`. Changing a field other than an `updatedAt` field stamps any omitted `updatedAt` fields. |
+| `try todo.delete()` | Deletes the row. Relations can cascade, clear a nullable reference or restrict deletion. |
+| `try todo.archive(at: date, by: viewerId)` | For archivable models only. Defaults to `Date()` and the session viewer ID. |
+| `try todo.unarchive()` | Removes the row's own archive markers. A cascading parent can still hide it. |
+
+These calls return `Mutation`. `Changes` excludes the ID, fields that determine the ID, database-generated fields and managed archive fields. Modify a relation by assigning its writable foreign key, such as `changes.projectId`.
+
+### Transaction and Mutation
+
+`try db.transaction { transaction in … }` runs a synchronous throwing closure. Use the supplied `Transaction` for the writes. Operations apply in order. If the closure throws, the client aborts the transaction. A successful nonempty transaction has one server outcome and normally one undo step.
+
+```swift
+import ClientDB
+
+@MainActor
+func finishLoadedTodos(in db: ClientDB, project: Project) throws -> Mutation {
+    let openTodos = project.todos.where(\.done == false).rows
+    return try db.transaction { transaction in
+        for todo in openTodos {
+            try transaction.update(todo) { changes in
+                changes.done = true
+            }
+        }
+    }
+}
+```
+
+This changes only the rows already available. To include all readable todos, `try await project.todos.preload()` before starting the transaction. Don't nest transactions.
+
+`Transaction` provides `create(_:_:)` returning an entity, `update(_:_:)`, `delete(_:)`, `archive(_:at:by:)`, `unarchive(_:)`, `save(_:)` for a draft, and `apply(_:)` for a raw `WriteOperation`. `db.commit(_:)` accepts an array of raw operations and returns a `Mutation`. `WriteOperation` has six cases: `.create`, `.update`, `.delete`, `.archive`, `.unarchive` and `.restore` (recreate deleted rows with their original IDs). Prefer generated setters and inserts for field checking and defaults.
+
+`mutation.transactionId` identifies the transaction. `mutation.isPending` is true while it awaits settlement. `try await mutation.confirmed()` waits for acceptance or throws a `TransactionRejection` after rollback. Keep the database alive and await confirmation promptly when the result matters. An empty transaction has nothing to confirm. `db.pendingCount` counts transactions, not changed rows.
+
+### Drafts: edit, save and revert
+
+`try todo.edit { changes in … }` updates the observable row and its queries without sending a write. Other views of the same entity see the draft. `todo.draftFields` lists the changed field names. Drafts don't persist across launches.
+
+```swift
+import ClientDB
+
+@MainActor
+func editTitle(of todo: Todo, text: String) throws {
+    try todo.edit { changes in
+        changes.title = text
+    }
+}
+```
+
+`try todo.save()` commits the draft and returns `Mutation?`, `nil` if there's no change to send. `todo.revert()` drops it. Save several rows together with `try db.saveDrafts([(Todo.modelName, todo.id), (Project.modelName, project.id)])` or call `try transaction.save(todo)` inside another transaction.
+
+### Undo and redo
+
+Observe `db.canUndo` and `db.canRedo`. `try db.undo()` and `try db.redo()` return `UndoResult?`, `nil` for an empty stack. Undo creates a compensating write, so it can sync to other devices. When reversing an update, the client skips fields whose current values no longer match the write. `result.skipped` lists `SkippedField` values with `model`, `id` and `field`. `result.mutation` can be `nil` if nothing could be reversed.
+
+`db.undoGroup(_:)` groups separately committed transactions for undo, not for server acceptance or rollback. A delete with unloaded cascading descendants isn't undoable: the device lacks the rows it would need to restore. Preload the relevant relations first if undo is required.
+
+### preview, discardPreview and action
+
+`try db.preview { … }` temporarily applies writes on this device, even in read-only mode. They aren't stored, sent, confirmed or added to undo history. It returns a `String?` ID, `nil` if no writes were made. Call `db.discardPreview(id)` to remove the effects. Don't start a preview inside another preview or a transaction.
+
+Use `db.action(optimistic:_:)` when your own API performs the real write. The optional first closure makes a preview. The async body performs the request and returns a `Sendable` value.
+
+```swift
+import ClientDB
+
+@MainActor
+func completeViaAPI(
+    _ todo: Todo,
+    in db: ClientDB,
+    send: @Sendable (String) async throws -> Void
+) async throws {
+    try await db.action(optimistic: { _ in
+        try todo.update { changes in
+            changes.done = true
+        }
+    }) {
+        try await send(todo.id)
+    }
+}
+```
+
+If the body throws, `action` drops the preview and rethrows. After success it requests a sync started after the body returned. If only that sync fails, `action` still returns the body's result and reports the sync error separately. The preview lasts until a successful sync or sync stops. Without sync, the preview ends when the body returns. The client doesn't queue your custom request for offline delivery.
+
+## SyncOptions and transport
+
+Use `SyncOptions(url:realtime:pollInterval:session:token:onReloadRequired:)` for the built-in `HTTPTransport`. `url` is the [mount point](/docs/transports/http), not an individual endpoint. Or use `SyncOptions(transport:realtime:pollInterval:pushDelay:onReloadRequired:)` to inject any `SyncTransport`.
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `realtime` | `false` | Set `true` to open a WebSocket after initial HTTP sync. Unsupported WebSocket URLs fall back to polling. |
+| `pollInterval` | `.seconds(30)` | HTTP polling interval. `nil` disables ordinary polling, not pushes or manual sync. Unsupported-socket fallback uses 10 seconds if this is `nil`. |
+| `pushDelay` | `.milliseconds(20)` | Batches local writes in HTTP mode. Set the property after using the URL initializer. |
+| `session` | `URLSession.shared` | URL session for HTTP and WebSocket requests. |
+| `token` | Returns `nil` | `@Sendable () async throws -> String?` called for requests and socket handshakes. A non-nil value becomes `Authorization: Bearer …`. |
+| `onReloadRequired` | `nil` | Main-actor callback on the first transition to `.reloadRequired`. |
+
+### SyncStatus and schema compatibility
+
+`db.syncStatus` is observable. `db.isLive` reports an open realtime connection. `.online` in HTTP mode means a sync succeeded, not that the device has an open socket or no pending edits.
+
+| Status | Meaning |
+| --- | --- |
+| `.idle` | No sync configured or not started yet. |
+| `.bootstrapping` | Loading initial data or fetching changed models again. |
+| `.syncing` | An HTTP sync is in progress. |
+| `.online` | A successful HTTP sync or a live connection. |
+| `.offline(message)` | A failed attempt. Inspect the error: a refused session or load mode needs intervention. |
+| `.outdated(message)` | Incompatible schema or protocol. Sync stopped; update the app. |
+| `.closed` | The sync client stopped after closing. |
+
+`db.version` is a `SchemaCompatibility`, not the package version. `.current` is the initial value and means no incompatibility has been reported. With `.updateAvailable`, the server supports the models this build knows; sync continues. With `.reloadRequired`, sync stops and ordinary writes throw `SyncError.schemaOutdated`. Regenerate models and ship a compatible build.
+
+### forceSync
+
+Use `try await todo.forceSync()`, `try await db.todos.forceSync(ids)` or `try await db.forceSync("todo", ids: ids)` if a backend changed rows without clientdb observing the writes. This asks the server to reread those IDs and eager children from its database and propagate repairs to clients with access. It requires the session's `forceSync` permission. Normal refreshes use `db.sync()`.
+
+`ForceSyncOutcome.missing` lists requested IDs that don't exist or aren't readable. The client drops those rows. The two cases intentionally look the same.
+
+## Errors
+
+Set `db.onError` to a main-actor closure to receive background sync and storage errors. Catch errors from throwing calls at the call site. In particular, a successful network sync can carry a rejected write; await that write's `confirmed()` to handle it.
+
+| Error | Inspect | Response |
+| --- | --- | --- |
+| `CoreError` | `code`, `message` | `.validation`, `.conflict`, `.notFound`, `.restrict` or `.readOnly`. Fix the local operation or refresh the UI. |
+| `TransactionRejection` | `clientTransactionId`, `code`, `message` | `Forbidden`, `AccessLost`, `Conflict`, `Validation`, `SchemaOutdated`, `NotFound`, `ReadOnly` or `Stale`. The rejected effects are already gone. |
+| `SyncError.notConnected` | Configuration | Pass `sync` to `open` before requesting network work. |
+| `SyncError.unauthorized` | Session credentials | Refresh credentials or sign in again. Don't rely on a background retry after an initial refusal. |
+| `SyncError.notAllowed(permission:message:)` | `.load` or `.forceSync` | Request a permitted load mode or avoid a privileged repair. |
+| `SyncError.schemaOutdated(server:client:)` | Server and client schema IDs | Update the app's schema and generated models. |
+| `SyncError.server(code:message:)` | Protocol error, such as `ProtocolMismatch` | Check client and server compatibility or correct the rejected request. |
+| `SyncError.http(status:body:)`, `.badResponse(message)` | HTTP status or malformed response | Check the mount URL and server response. Transport errors can also surface directly. |
+
+## Storage and custom adapters
+
+`MemoryStorage()` is an actor. Reuse the same instance to reopen stored state in a process. `SQLiteStorage` is the persistent implementation. Give it a dedicated database: it manages its own tables and migrations.
+
+| `ClientDBSQLite` initializer | Destination |
+| --- | --- |
+| `try SQLiteStorage(applicationSupport: "checklist.sqlite")` | A file in Application Support, creating the directory if needed. |
+| `try SQLiteStorage(path: path)` | A SQLite file at the provided path. |
+| `try SQLiteStorage.inMemory()` | A temporary in-memory GRDB database. |
+| `try SQLiteStorage(writer: writer)` | An existing GRDB `DatabaseWriter`, exposed as `storage.writer`. |
+
+Confirmed rows and pending transactions are stored separately. On reopen the client drops stored rows of models whose hash or effective load mode changed. It fetches affected eager models again and loads lazy ones as needed. Undo history is not a persistent change log.
+
+### ClientStorage
+
+Implement `ClientStorage: Sendable` for another store. Calls are ordered, async and throwing. `load()` returns `StoredState?` containing `clientId`, `schemaHash`, `modelHashes`, a `ReplicaSnapshot` and optional `session`.
+
+| Method | Responsibility |
+| --- | --- |
+| `write(_:)` | Apply a `PersistDelta` of confirmed row changes, deletions and sync metadata. |
+| `writeIdentity(clientId:schemaHash:modelHashes:)`, `writeSession(_:)` | Record the client identity, schema hashes and verified session. |
+| `dropModels(_:)` | Drop stored rows of the named models. |
+| `outboxPut(_:)`, `outboxDelete(_:)` | Insert or replace a `WireTransaction` by transaction ID while retaining send order, or delete settled IDs. |
+| `clear()` | Erase all state including identity, session and unsent transactions. |
+
+### SyncTransport and LiveConnection
+
+`HTTPTransport(baseURL:session:token:)` implements `SyncTransport: Sendable`. For a custom transport, `bootstrap(models:load:)` and `pull(_:)` return throwing streams of `StreamMessage`. Implement `partial(_:planHash:)`, `query(_:planHash:)`, `revalidate(_:)` and `forceSync(_:planHash:)` for targeted reads. `forClient(_:clientId:)` binds the schema and client identity. `registerSchema()` sends the manifest when the server doesn't know it.
+
+`connect(_:)` accepts a `Hello` and returns a `LiveConnection`. It exposes ordered `messages` as an `AsyncThrowingStream<ServerMessage, Error>`, `send(_:)` for `ClientMessage`, and `close()`. See the [protocol reference](/docs/reference/protocol) for the wire format and [how sync works](/docs/how-it-works) for how local edits and server changes fit together.

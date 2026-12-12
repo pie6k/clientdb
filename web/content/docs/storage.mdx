@@ -1,67 +1,101 @@
 ---
-title: "Offline and multiple tabs"
-navTitle: "Offline and tabs"
-description: "Keep the data and unsaved changes in the browser, so the app opens instantly and works offline, and let tabs share one connection."
+navTitle: "Offline and multi-tab"
+title: "Keep working offline"
+description: "Store checklists and pending edits in IndexedDB, show connection state, and clear local data when someone signs out."
 ---
 
-## IndexedDB
+The checklist you have open stays usable if the connection drops. By default, it lives in memory. Add IndexedDB if you want to reopen the app with the same rows and pending edits before the server responds.
 
-```ts title="src/sync/db.ts"
-"use client";
-import { createDatabaseClient, indexedDb } from "@clientdb/client";
-import { schema } from "./schema";
+## Save a local copy
+
+Configure storage on your existing client. Pick a stable name specific to this app and environment.
+
+```ts
+import { createDatabaseClient, indexedDb, LocalStorageError } from "@clientdb/client";
+import { schema } from "@/sync/schema";
 
 export const db = createDatabaseClient({
   schema,
-  storage: indexedDb(),
+  storage: indexedDb({ name: "project-checklists" }),
+  onError(error) {
+    if (error instanceof LocalStorageError) {
+      console.warn("Offline changes may not survive a reload.", error);
+      return;
+    }
+    console.error(error);
+  },
 });
 ```
 
-`indexedDb()` needs no options. Each signed-in user gets their own copy automatically: the client stores the session the server last verified (viewer, claims, read-only) next to the data. If the server later reports a different viewer, the client deletes the local data and loads the new user's. A change of claims keeps the data: the server's next sync removes the rows the session can no longer read.
+On the first visit, `db.$ready()` needs the server. On a return visit, it can resolve from a usable stored copy while the client checks for changes. A cached session reflects the last verification, not a fresh sign-in.
 
-On sign-out, call `await db.$clear()`. It deletes the local data and pending writes, so the next person on a shared computer doesn't inherit them. Every other open tab of the app drops its data too, and stops writing before the storage is cleared; each starts again, empty, on next use.
+IndexedDB stores data, not your HTML, JavaScript or CSS. For a cold start without network access, your app also needs a way to serve those files offline.
 
-**What's stored:** every row on the device as last confirmed by the server (the eager models, and the lazy rows loaded so far), how far it has synced, and every change not yet confirmed (so nothing is lost if the tab closes). Rows evicted from memory by [`eviction`](/docs/client/queries#keeping-memory-in-check-eviction) are removed from storage too.
+## Load the checklists people will need
 
-**On reload:**
-
-- the client starts offline-first: `db.$ready()` resolves from disk, before any network request, and lazy rows loaded before are there without a round trip;
-- it resumes from its stored sync id;
-- unsent writes are re-applied and resent, and the server deduplicates them.
-
-**After a schema change:** if a model's shape changed, only that model's rows are dropped and refetched (`GET …/bootstrap?models=…`) before the client resumes syncing. `db.$ready()` doesn't wait for the refetch. Until it succeeds, the model is marked stale on disk and the client retries with backoff, so a refetch that fails offline isn't lost.
-
-**When the browser's database misbehaves:** storage never leaves the app on an endless spinner, and one tab never blocks another.
-
-- Opening the database, loading it and each write time out after 10 seconds (`indexedDb({ timeoutMs })`).
-- A load that times out or can't read what is stored (a corrupted database, data a broken build wrote) deletes the local database. The client then downloads its data again, as on a first run, and reports a `LocalStorageError` through `onError`. Changes that were waiting in that database are lost with it.
-- A write that times out fails and is reported, and the next write opens a new connection.
-- When another tab upgrades or deletes the database (signing out with `$clear()`), this tab closes its connection at once, and opens a new one on its next write. When the browser closes the connection itself, the next operation reopens it.
-- If the database can't even be deleted, the client runs without local storage until the page reloads.
-
-**Layout:** fixed, independent of your schema. The Swift client uses the same logical layout in SQLite. A clientdb release that changes the layout drops the stored rows and loads them again, but keeps the unsent changes.
-
-## Multi-tab
-
-Multiple tabs work automatically whenever `storage` is set; there's no option for it.
+Storage can only save rows the device has received. Before leaving the network, fetch the project and its todos. Include any other rows the screen needs, such as the authors if it shows their names.
 
 ```ts
 import { db } from "@/sync/db";
 
-db.$role; // "leader" | "follower"
+export async function prepareChecklist(projectId: string) {
+  await db.$ready();
+  const project = db.project.where({ id: projectId });
+  const todos = db.todo.where({ projectId });
+  await Promise.all([project.preload(), todos.preload()]);
+  if (!project.first) throw new Error("Project unavailable.");
+
+  const authors = new Set(todos.all.map((todo) => {
+    return todo.authorId;
+  }));
+  await Promise.all(Array.from(authors, (authorId) => {
+    return db.user.where({ id: authorId }).preload();
+  }));
+}
 ```
 
-How it works:
+`preload()` waits for rows in memory, not a disk write. After a restart, a lazy collection can have saved rows but still report `"partial"`: the client needs to check whether it has the whole list again. Display the available rows with an incomplete indicator instead of hiding them behind a network request.
 
-- Every tab saves its changes to the shared storage right away, so they survive the tab closing.
-- One tab is elected **leader** with Web Locks. It owns the connection and the stored rows, sends what the journal holds, and broadcasts server packets to the other tabs over `BroadcastChannel`.
-- Followers' `db.$sync()` calls go through the leader.
-- A tab that opens asks the leader for its rows, so it doesn't miss a packet the leader broadcast before the tab listened but hadn't stored yet. When the leader loads afresh (after the server lost its position, or another viewer signed in), followers replace their rows with the leader's in the same way.
-- When the leader tab closes, another tab takes over. Changes made in any tab survive both the tab closing and the handover.
+Local storage can be cleared, and an [eviction limit](/docs/guides/load-modes) can remove old loads. If the entire readable dataset fits and the server allows it, `load: "all"` avoids choosing projects in advance.
 
-## Offline behaviour
+## Tell a connection problem from a refused edit
 
-- Reads of rows on the device always work: they come from memory. A lazy model's rows that were never loaded stay `loading` until the network is back.
-- Writes always work: they apply locally and wait until the network is back. (On a [read-only client](/docs/client/mutations#read-only-clients) they throw, online or not.)
-- `db.$status` is `offline` while the network is down; the client retries with backoff and reports errors through `onError`.
-- When access is lost while offline, transactions not yet sent that write rows evicted on reconnect are rejected whole with `AccessLost`.
+When the connection drops, keep calling `create()`, `update()` and `save()` as usual. The client records unconfirmed transactions in a local queue and retries delivery as sync resumes. A draft that you haven't saved isn't in that queue. Undo history and optimistic previews from `$action()` aren't persisted either.
+
+```ts
+import { db } from "@/sync/db";
+
+export function watchConnection(banner: HTMLElement) {
+  return db.$effect(() => {
+    const status = db.$status;
+    banner.hidden = status !== "offline";
+    banner.textContent = "Offline. You can keep editing.";
+  });
+}
+```
+
+`$status` describes the sync connection. `"online"` doesn't mean an individual edit was accepted. Check `handle.confirmed` for that. `db.$pendingCount` gives the current number of unsettled transactions when you read it; it's not a reactive subscription.
+
+A rejected transaction is rolled back. Install a [transaction error listener](/docs/reference/errors) when the app starts so you can report rejections even for writes restored from a previous visit.
+
+## Share work across tabs
+
+With storage, tabs use Web Locks and `BroadcastChannel` by default. One tab owns ongoing sync. Other tabs share pending writes through storage and receive changes from that tab. If the leader closes, another can take over. Without both browser APIs the client runs in single-tab mode.
+
+Use the same storage name and client settings for tabs sharing a session. If you disable coordination with `multiTab: false`, don't rely on another tab to send changes or clear its in-memory copy.
+
+## Sign out without leaving a checklist behind
+
+Check for pending work before sign-out and give the user a choice to wait or discard it. To discard, stop rendering the signed-in UI, end the app session and `await db.$clear()` before letting another user open the app.
+
+`$clear()` deletes rows, session data and queued writes, including in coordinated tabs. It doesn't cancel writes the server already accepted. The next use starts the client empty. The client also clears old data if the server reports a different viewer, but an offline device can't discover that change on its own.
+
+`$close()` only stops the client and closes storage. It leaves the local copy for the next client.
+
+## Verify a reconnect
+
+1. Open a checklist online and wait for it to load. Keep a second device online.
+2. Disable the first device's network, check a todo and close the client with `await db.$close()` after the write. Reopen with the same storage and the app files available offline.
+3. Verify the checked state is visible before reconnecting. Restore connectivity and trigger `await db.$sync()`. Sync the second device and check the same todo there.
+
+For an automated test that controls delivery without changing the browser network, see [Testing](/docs/guides/testing). `network: false` creates a local-only client; it doesn't simulate a disconnected sync client with IndexedDB.

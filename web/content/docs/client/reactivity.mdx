@@ -1,175 +1,159 @@
 ---
-title: "React: keeping components up to date"
-navTitle: "React"
-description: "Built-in fine-grained signals with useLive, or MobX-native observability with one option. Same types either way."
+navTitle: "React and MobX"
+title: "React"
+description: "Render a live checklist, subscribe to just the fields you display, and surface failed edits with React or MobX."
 ---
 
-Every entity field, relation, collection, load status and dirty flag is reactive. Reactivity is allocated lazily, per field and per query, so a 100,000-row replica costs nothing until you observe it.
+Use `@clientdb/react` to render the rows your client already manages. A list can track which todos belong in it while each checkbox tracks its own title and checked state. There's no second copy of the checklist to keep in React state.
 
-## Built-in signals (default)
+In a React 18 or newer app, install `@clientdb/react` alongside `@clientdb/client`. The examples use the [client from the quickstart](/docs/quick-start).
 
-With no options, the client uses its own fine-grained signals. The examples use the todo app from the [quick start](/docs/quick-start). `@clientdb/react` gives you two ways to subscribe a component:
+## Start the client once
 
-| | Tracks | Use it for |
-|---|---|---|
-| `useLive(fn)` | only what `fn` reads | picking data: lists, counts, lookups |
-| `live(Component)` | everything the component reads while rendering | components that render entity fields and relations, such as list rows |
+Mount `DatabaseProvider` around the part of the app that uses the same client. Keep the client instance stable across renders.
 
-### `useLive`
-
-```tsx title="src/app/projects/OpenTodos.tsx"
-"use client";
-import { useLive } from "@clientdb/react";
-import type { Project } from "@/sync/db";
-
-export function OpenTodos({ project }: { project: Project }) {
-  const titles = useLive(() => {
-    return project.todos.where({ done: false }).orderBy("createdAt", "desc").all.map((todo) => {
-      return todo.title;
-    });
-  });
-  const count = useLive(() => {
-    return project.todos.count;
-  });
-  return (
-    <section>
-      <h2>
-        {project.name} · {titles.length} of {count} open
-      </h2>
-      <ul>
-        {titles.map((title, index) => {
-          return <li key={index}>{title}</li>;
-        })}
-      </ul>
-    </section>
-  );
-}
-```
-
-`useLive(fn)` subscribes the component to whatever `fn` reads and re-renders only when the result changes. There is no dependency array: `fn` runs on every render, so it always sees the current props, and queries are cached by their filters, so running `db.todo.where({ projectId })` again finds the same live query. Expensive derivations belong in `db.$computed`.
-
-### `live()`
-
-`useLive` tracks what its function reads, not what the component reads afterwards from the returned entities. Rendering `todo.title` or `todo.author.name` from a `useLive` result in the same component is a read nobody observes: the component keeps showing the first value. Wrap such components in `live()`:
-
-```tsx title="src/app/projects/TodoList.tsx"
-"use client";
-import { live, useLive } from "@clientdb/react";
-import { db, type Todo } from "@/sync/db";
-
-const TodoRow = live(({ todo }: { todo: Todo }) => {
-  return (
-    <li>
-      {todo.title} · {todo.author?.name ?? "Unknown"} · {todo.done ? "done" : "open"}
-    </li>
-  );
-});
-
-export function TodoList({ projectId }: { projectId: string }) {
-  const todos = useLive(() => {
-    return db.todo.where({ projectId }).orderBy("createdAt", "desc").all;
-  });
-  return (
-    <ul>
-      {todos.map((todo) => {
-        return <TodoRow key={todo.id} todo={todo} />;
-      })}
-    </ul>
-  );
-}
-```
-
-`Todo` and `Project` are the entity types, exported from `src/sync/db.ts` as in the [quick start](/docs/quick-start#6-the-client): `type DB = EntitiesOf<Schema>; export type Todo = DB["Todo"];`.
-
-`live(Component)` tracks every entity field, relation and collection read while rendering (like MobX `observer`) and memoizes the component on its props (shallow comparison, as `memo`). Only the row whose data changed re-renders. It is safe under StrictMode, supports hooks inside, and works with the MobX adapter too (through `DatabaseProvider`).
-
-### The untracked-read warning
-
-In development, reading an entity field or relation during render outside `useLive` and `live()` logs a one-time warning per `model.property`:
-
-```text
-clientdb: project.todos read during render outside useLive()/live(); this component won't update when it changes. Read it inside useLive(() => …), or wrap the component in live() (observer() with MobX).
-```
-
-Fix it by moving the read into `useLive`, or wrapping the component in `live()`.
-
-## MobX
-
-Pass the MobX adapter, and everything becomes MobX-observable. Wrap components in `observer()` and read data directly:
-
-```ts title="src/sync/db.ts"
-"use client";
-import { createDatabaseClient, type EntitiesOf } from "@clientdb/client";
-import { mobxReactivity } from "@clientdb/mobx";
-import { schema, type Schema } from "./schema";
-
-export const db = createDatabaseClient({ schema, reactivity: mobxReactivity() });
-
-export type DB = EntitiesOf<Schema>;
-export type Todo = DB["Todo"];
-export type Project = DB["Project"];
-```
-
-```tsx title="src/app/projects/OpenTodos.tsx"
-"use client";
-import { observer } from "mobx-react-lite";
-import type { Project } from "@/sync/db";
-
-export const OpenTodos = observer(function OpenTodos({ project }: { project: Project }) {
-  return (
-    <ul>
-      {project.todos.where({ done: false }).all.map((todo) => {
-        return <li key={todo.id}>{todo.title}</li>;
-      })}
-    </ul>
-  );
-});
-```
-
-<Callout type="warning">
-Don't use `useLive` inside `observer` components: with MobX reactivity it throws. The public types are identical with either reactivity.
-</Callout>
-
-## `DatabaseProvider`
-
-Wrap your app in `DatabaseProvider` once. With `ready`, it renders `fallback` until the eager models are usable, so components can read them right away (lazy models show their own loading state). It also gives `useLive` and `live()` the client's reactivity, MobX included:
-
-```tsx title="src/app/providers.tsx"
-"use client";
+```tsx
+import type { ReactNode } from "react";
 import { DatabaseProvider } from "@clientdb/react";
-import { Spinner } from "@/components/spinner";
 import { db } from "@/sync/db";
 
-export function Providers({ children }: { children: React.ReactNode }) {
+export function ChecklistProvider({ children }: { children: ReactNode }) {
   return (
-    <DatabaseProvider db={db} ready fallback={<Spinner />}>
+    <DatabaseProvider db={db} ready fallback={<p>Opening projects…</p>}>
       {children}
     </DatabaseProvider>
   );
 }
 ```
 
-## Outside React
+The provider calls `db.$ready()` after mount. With `ready`, it shows `fallback` (default `null`) until startup completes and throws a startup failure to the nearest error boundary. Without `ready`, it renders children immediately. Neither choice waits for lazy lists. Unmounting doesn't close the client.
 
-`db.$computed` and `db.$effect` work anywhere, with whichever reactivity the client uses:
+In a framework with server components, put the provider and components that subscribe to data on the client side. See [Next.js](/docs/quick-start).
 
-```ts
-import { db } from "@/sync/db";
+## Track the list and its rows separately
 
-const titles = db.$computed(() => {
-  return db.todo.all.map((todo) => {
-    return todo.title;
-  });
+`live()` tracks reads during render. A rename updates the row that reads `todo.title`. When `done` changes, the checkbox updates, and the list also changes if the new value affects its filter or sort.
+
+```tsx
+import type { EntitiesOf } from "@clientdb/client";
+import { live, useDatabase } from "@clientdb/react";
+import type { db } from "@/sync/db";
+import type { schema } from "@/sync/schema";
+
+type Todo = EntitiesOf<typeof schema>["Todo"];
+
+const TodoRow = live(({ todo, disabled }: { todo: Todo; disabled: boolean }) => {
+  return (
+    <li>
+      <label>
+        <input
+          type="checkbox"
+          checked={todo.done}
+          disabled={disabled}
+          onChange={(event) => {
+            todo.update({ done: event.currentTarget.checked });
+          }}
+        />
+        {todo.title}
+      </label>
+    </li>
+  );
 });
-const stop = db.$effect(() => {
-  console.log(titles.get());
+
+export const Checklist = live(({ projectId }: { projectId: string }) => {
+  const database = useDatabase<typeof db>();
+  const list = database.todo.where({ projectId }).orderBy("title");
+  const todos = list.all;
+  const disabled = database.$session.readOnly;
+
+  return (
+    <section>
+      {list.isLoading && <p>Loading todos…</p>}
+      {list.status === "partial" && <p>Some todos are unavailable.</p>}
+      {list.status === "complete" && todos.length === 0 && <p>No todos yet.</p>}
+      <ul>
+        {todos.map((todo) => {
+          return <TodoRow key={todo.id} todo={todo} disabled={disabled} />;
+        })}
+      </ul>
+    </section>
+  );
 });
 ```
 
-With a MobX client, MobX's own `computed` and `autorun` work too.
+`useDatabase<typeof db>()` gets the nearest provider's client. Its type argument describes the client you supplied; it doesn't select a provider. Calling it outside a provider throws. With the default signals, a `live()` component can also read an imported `db` directly.
 
-## Performance notes
+`live()` compares props shallowly like `memo`. It tracks reads in this component, not in other components it returns. Wrap the child that reads the entity, even if its parent is already live.
 
-- Observed field queries update as rows change. Finding a row's position uses binary search, but inserting or removing it can shift the rest of the list. A batch of changes can rebuild a sorted list.
-- Unobserved queries run when you read them. A direct `.first` with a field sort scans for the best match without sorting the list. Without a sort, it stops at the first match.
-- See [client benchmarks](/docs/reference/benchmarks#client) for measured update costs and memory per row.
+If a teammate disappears but their name stays on screen, check the package version too. The [development branch](/docs/versions) fixes notifications for a lost relation or missing `get(id)` result and keeps the visible component subscribed while a React transition suspends. Those fixes aren't in 0.9.2.
+
+## Subscribe to one value with useLive
+
+If a toolbar only needs a count, put that read in `useLive()`. The selector sees the current props on each render. A database change only needs to rerender the toolbar if the selected value changes.
+
+```tsx
+import { useLive } from "@clientdb/react";
+import { db } from "@/sync/db";
+
+export function OpenCount({ projectId }: { projectId: string }) {
+  const count = useLive(() => {
+    const open = db.todo.where({ projectId, done: false });
+    const value = open.count;
+    return open.status === "complete" ? value : null;
+  });
+  return <span>{count === null ? "…" : `${count} left`}</span>;
+}
+```
+
+No dependency array is needed. Keep the selector pure: it can run outside render to compare results. With built-in signals the comparison is `Object.is`, so a fresh object is a different result even when its contents look the same.
+
+If a title looks stuck, check where you read it. Returning `db.todo.get(todoId)` from the selector tracks the row's presence. Reading `.title` afterward in an ordinary component doesn't track renames. Return `db.todo.get(todoId)?.title` from the selector instead. Development builds can warn about untracked fields and relations.
+
+## Report a rejected edit once
+
+Mount one listener near the root for writes like the checkbox above. By the time the listener runs, the rejected change has been rolled back.
+
+```tsx
+import { useState } from "react";
+import { useTransactionErrors } from "@clientdb/react";
+
+export function WriteNotice() {
+  const [message, setMessage] = useState("");
+  useTransactionErrors((rejection) => {
+    setMessage(rejection.message);
+  });
+  return <p role="alert">{message}</p>;
+}
+```
+
+`useTransactionErrors(listener, db?)` subscribes to the explicit client or the nearest provider and cleans up on unmount. It doesn't catch synchronous exceptions or network failures. See [Errors](/docs/reference/errors) for handling those separately.
+
+## Use MobX with React
+
+If your app already uses MobX, configure the client with `mobxReactivity()` from `@clientdb/mobx`. Read rows inside `observer()` from `mobx-react-lite` alongside your existing observables.
+
+```tsx
+import { createDatabaseClient } from "@clientdb/client";
+import { mobxReactivity } from "@clientdb/mobx";
+import { observer } from "mobx-react-lite";
+import { schema } from "@/sync/schema";
+
+export const db = createDatabaseClient({ schema, reactivity: mobxReactivity() });
+
+export const TodoTitle = observer(({ todoId }: { todoId: string }) => {
+  const todo = db.todo.get(todoId);
+  return <span>{todo?.title ?? "Unavailable"}</span>;
+});
+```
+
+You can still use the provider, `useDatabase()` and `useTransactionErrors()`. `useLive()` throws under a MobX provider. Use `observer()` for MobX components, or `live()` under a provider that supplies the client's reactivity.
+
+## React API at a glance
+
+| Export | Result |
+| --- | --- |
+| `DatabaseProvider` | Provides `db` and its reactivity. Props: `db`, optional `ready`, `fallback`, `children`. |
+| `useDatabase<D>()` | Returns the nearest client as `D`. |
+| `live<P>(component)` | Returns a memoized function component with tracked render reads and props `P`. |
+| `useLive<T>(read: () => T)` | Returns the selected `T` and subscribes with built-in signals. A legacy second argument is ignored. |
+| `useTransactionErrors(listener, db?)` | Calls the latest listener with each `TransactionRejection`. Returns `void`. Requires a provider or explicit client. |

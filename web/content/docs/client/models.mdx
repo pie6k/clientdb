@@ -1,0 +1,118 @@
+---
+navTitle: "Custom models"
+title: "Add behavior to models"
+description: "Type a live entity, add a checklist label and toggle method, and make relations return your custom classes."
+---
+
+Every todo already has typed fields, relations and write methods. Add a class when several parts of your app need the same behavior, such as how to label a todo or what should happen when someone checks it off.
+
+## Type a todo without writing a class
+
+`EntitiesOf` gives you the entity types for a schema. Use the capitalized model name as the key. A function that receives a live todo can follow its relations or call `update()` without importing a database instance.
+
+```ts
+import type { EntitiesOf } from "@clientdb/client";
+import type { schema } from "@/sync/schema";
+
+type Todo = EntitiesOf<typeof schema>["Todo"];
+
+export function todoLabel(todo: Todo) {
+  return todo.done ? `Completed: ${todo.title}` : todo.title;
+}
+```
+
+An entity isn't a plain row. While the row stays on the client, a lookup and a relation return the same object. Its fields change as edits arrive. `todo.toJSON()` gives you the current column values instead, including `projectId` and `authorId` but no relations or methods. Use `ClientRow` from `@clientdb/schema` when that's the shape you need.
+
+## Put a getter and method on the entity
+
+Extend `Model(schema, "todo")`, then pass the class under the schema's model name. This is an alternative to the plain client in your app's database module.
+
+```ts
+import { createDatabaseClient, Model } from "@clientdb/client";
+import { schema } from "@/sync/schema";
+
+export class Todo extends Model(schema, "todo") {
+  get label(): string {
+    return this.done ? `Completed: ${this.title}` : this.title;
+  }
+
+  toggle() {
+    return this.update({ done: !this.done });
+  }
+}
+
+export const db = createDatabaseClient({ schema, models: { todo: Todo } });
+
+export function toggleById(todoId: string) {
+  return db.todo.get(todoId)?.toggle();
+}
+```
+
+Read `todo.label` inside a [React component](/docs/client/reactivity) wrapped in `live()`, a MobX `observer()` or `db.$effect()`. The getter reads `done` and `title`, so the same rules for tracking those fields apply. The getter doesn't add a column. Filter on `done` or use a local function predicate for `label`.
+
+The client creates instances without arguments. Don't call `new Todo()`, redeclare generated fields as class properties, or initialize a second copy of the row. To add a row, use `db.todo.create()`. The class must extend the base for that exact schema object and model.
+
+## Give relations the same TypeScript methods
+
+`models` tells the client which class to construct. It also types direct reads through `db.todo`. For TypeScript to know what `project.todos.first` returns, register the instance type once for the schema. Here's the complete database module with registration.
+
+```ts
+import { createDatabaseClient, Model, type EntitiesOf } from "@clientdb/client";
+import { schema } from "@/sync/schema";
+
+export class Todo extends Model(schema, "todo") {
+  get label(): string {
+    return this.done ? `Completed: ${this.title}` : this.title;
+  }
+
+  toggle() {
+    return this.update({ done: !this.done });
+  }
+}
+
+declare module "@clientdb/client" {
+  interface Register {
+    schema: typeof schema;
+    models: { todo: Todo };
+  }
+}
+
+export const db = createDatabaseClient({ schema, models: { todo: Todo } });
+
+type Project = EntitiesOf<typeof schema>["Project"];
+
+export function firstLabel(project: Project) {
+  return project.todos.orderBy("title").first?.label;
+}
+```
+
+`Register.models` uses the instance type `Todo`, not `typeof Todo`. The runtime `models` option takes the constructor. Keep both lists identical for every client of that schema, including [test clients](/docs/guides/testing). A mismatch produces a type error naming the affected models.
+
+Registration applies throughout a TypeScript program. If you need different classes on different clients of the same schema, skip registration and rely on direct model accessors for custom types.
+
+## Derive a value shared by several views
+
+An ordinary getter runs each time it's read. For a shared calculation, create a computed value once and dispose of it when its owner goes away.
+
+```ts
+import { db } from "@/sync/db";
+
+export function watchProgress(projectId: string, display: (text: string) => void) {
+  const progress = db.$computed(() => {
+    const todos = db.todo.where({ projectId });
+    const total = todos.count;
+    if (todos.status !== "complete") return "Loading…";
+    const done = todos.where({ done: true }).count;
+    return `${done} of ${total} done`;
+  });
+  const stop = db.$effect(() => {
+    display(progress.get());
+  });
+  return () => {
+    stop();
+    progress.dispose();
+  };
+}
+```
+
+`db.$computed()` and `db.$effect()` follow the client's reactivity. If you prefer standalone `computed()` and `effect()`, import them from `@clientdb/client` for built-in signals or `@clientdb/mobx` for MobX. Mixing the two won't subscribe to the right data.

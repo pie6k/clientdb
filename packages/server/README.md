@@ -1,103 +1,51 @@
 # @clientdb/server
 
-The server half of [clientdb](https://clientdb.com): permission rules, the sync engine, and the one endpoint every device talks to. It runs inside your Next.js app or any Node.js server, on the Postgres you already use.
+Sync a local [clientdb](https://clientdb.com/docs) database with your own Postgres. Your app verifies who signed in. You define which rows and fields that person can read and which edits they can make. The server uses those rules for the initial download, later changes and writes that arrive after time offline.
 
-A small rules file per model says who can see and change what. Every read and every write, from every device, goes through those rules, and each device only ever receives the rows its user may see.
+For a shared checklist, give project members access to the project and let todos follow its read rule. Removing a membership changes what the former member receives on the next sync. That works whether the membership changed through clientdb, Prisma or a SQL job.
 
 ## Install
 
-```bash
-npm install @clientdb/server
-```
+`npm install @clientdb/server @clientdb/schema`
 
-## Example
+Use `@clientdb/client` in the app. Share the [schema](https://clientdb.com/docs/schema) between client and server. Keep [permission rules](https://clientdb.com/docs/server/permissions), database credentials and the engine on the server.
 
-The rules for todos in a small app with projects, members and todos. Every rule gets the row and `$`, the permission helpers, with `$.viewer` as the signed-in user:
+## Serve sync over HTTP
 
-```ts
-// src/sync/permissions/todo.ts
-import { defineModelRules, defineRule } from "@clientdb/server";
-import { schema } from "../schema";
-
-const isMember = defineRule(schema, "project", (project, $) => {
-  return project.members.some((member) => {
-    return member.userId.is($.viewer.id);
-  });
-});
-
-export const todoRules = defineModelRules(schema, "todo", {
-  read: (todo, $) => {
-    return $.anyOf({
-      shared: [todo.isPrivate.is(false), isMember(todo.project)],
-      author: todo.authorId.is($.viewer.id),
-    });
-  },
-  create: {
-    when: (todo) => {
-      return isMember(todo.project);
-    },
-    enforce: ($) => ({ authorId: $.viewer.id }), // must equal the signed-in user, or the write is rejected
-  },
-  update: {
-    when: (todo) => {
-      return isMember(todo.project);
-    },
-    fields: ["title", "done"],
-  },
-});
-```
-
-Each model has a file like this one. `definePermissions` combines them:
+Set `DATABASE_URL` to your Postgres connection string. With `permissions` defined for the checklist schema, export an engine from `src/sync/engine.ts`:
 
 ```ts
-// src/sync/permissions/index.ts
-import { definePermissions } from "@clientdb/server";
-import { schema } from "../schema";
-import { projectRules } from "./project";
-import { todoRules } from "./todo";
-import { userRules } from "./user";
-
-export const permissions = definePermissions(schema, [userRules, projectRules, todoRules]);
-```
-
-One route serves every read and write, for every model:
-
-```ts
-// src/app/api/sync/[...path]/route.ts
 import { createEngine } from "@clientdb/server";
-import { clientdbHandler } from "@clientdb/server/next";
-import { getSession } from "@/lib/auth"; // your auth, e.g. Better Auth
 import { permissions } from "@/sync/permissions";
 
-const engine = createEngine({ permissions });
+export const engine = createEngine({ permissions });
+```
 
-export const { GET, POST } = clientdbHandler(engine, {
-  // Who is asking: the signed-in user, or null
-  session: async (request) => {
-    const session = await getSession(request);
-    if (!session) {
-      return null;
-    }
-    return { viewer: session.userId };
-  },
+Route `/api/sync/*` to a Fetch handler. This example verifies a provider JWT and uses its subject as the viewer's user ID. Replace the issuer, audience and key URL with your provider's values, or use a [cookie session](https://clientdb.com/docs/server/auth).
+
+```ts
+import { createFetchHandler, verifyJwt } from "@clientdb/server";
+import { engine } from "@/sync/engine";
+
+export const handleSync = createFetchHandler(engine, {
+  session: verifyJwt({
+    issuer: "https://auth.example.com/",
+    audience: "checklist",
+    jwks: "https://auth.example.com/.well-known/jwks.json",
+  }),
 });
 ```
 
-On a plain Node.js server, `createSyncServer` adds the realtime WebSocket and plugs into node:http (`attach`), Express (`middleware`), Fastify (`fastify`) or Hono (`fetch`). See [Node.js servers](https://clientdb.com/docs/transports/node).
+The client defaults to `/api/sync`. For JWT authentication, give it a `token` callback that returns the current bearer token. HTTP alone works in serverless deployments; use `createSyncServer` on a long-running Node process for WebSockets.
 
-There is no setup step: on its first request the engine creates its own Postgres schema, `clientdb`, and the triggers that pick up writes your server makes with Prisma or SQL (`setup: "auto"`). Rather ship that DDL as a migration of your own? `npx clientdb setup <module that exports the engine> --print-sql` prints it, and `setup: "verify"` checks it. Once a release is live, `npx clientdb migrate <module>` applies versioned data migrations and prunes the sync log and old archived rows when the engine sets `retention: { log: "30d", archived: "90d" }` (`--dry-run` prints what it would do). See [Migrations](https://clientdb.com/docs/server/migrations#when-setup-runs).
+## Deploy
 
-## What's inside
+The default engine installs sync infrastructure on first use. Native schemas get engine-owned model tables. A [Prisma mapping](https://clientdb.com/docs/schema/prisma) uses your existing tables. In both cases Postgres triggers capture committed changes, including external writes.
 
-- `defineModelRules`, `defineRule`, `definePermissions`: typed permission rules. See [Permissions](https://clientdb.com/docs/server/permissions).
-- `createEngine`: the sync engine, with `hooks` for rejected writes and removed access, `retention`, `prune()` and `systemWrite()`. `transaction` and `beforeCommit` run your own server logic in a device's transaction (`$.afterCommit` for email and other calls once it committed), and `messages: defineMessages(schema, …)` words refusals for your users; `TransactionRejected` refuses with your own message. See [Engine](https://clientdb.com/docs/server/engine).
-- `declareClaim`, from `@clientdb/schema`: facts the session callback sets, such as an active staff login (`claims: [staffClaim(isStaff)]`), read in rules with `$.claim(staffClaim)`. See [Claims](https://clientdb.com/docs/server/permissions#claims-values-the-session-callback-sets).
-- `clientdbHandler` (`@clientdb/server/next`), `createFetchHandler` and `createSyncServer`: the endpoint for Next.js, any fetch-style runtime, or a Node.js server with WebSocket push. Each takes `onError` for failures on the server's side. See [HTTP](https://clientdb.com/docs/transports/http) and [WebSocket](https://clientdb.com/docs/transports/websocket).
-- `testEngine` (`@clientdb/server/testing`): an engine on a real Postgres for end-to-end permission tests. See [Testing](https://clientdb.com/docs/guides/testing).
-- The `clientdb` command: `clientdb setup [--print-sql]` and `clientdb migrate [--dry-run]`.
+For a managed release, preview with `npx clientdb migrate src/sync/engine.ts --dry-run`. Run the same command without `--dry-run` to apply versions, update sync and prune retained history. Use `DIRECT_URL` for migration when your app uses a transaction pooler.
 
-Full documentation: [clientdb.com/docs](https://clientdb.com/docs).
+- [Quickstart](https://clientdb.com/docs/try) · [Next.js](https://clientdb.com/docs/quick-start) · [HTTP and WebSockets](https://clientdb.com/docs/transports/http)
+- [Engine API](https://clientdb.com/docs/server/engine) · [Server writes](https://clientdb.com/docs/server/writes) · [Testing](https://clientdb.com/docs/guides/testing)
+- [Setup and migrations](https://clientdb.com/docs/server/migrations) · [Operations](https://clientdb.com/docs/server/postgres)
 
-## License
-
-FSL-1.1-ALv2 (the Functional Source License): you can use it for any purpose, such as running the backend of your own apps, except offering it to others as a competing product or service. Each version becomes Apache-2.0 two years after its release. See [LICENSE](LICENSE) and the [overview of clientdb's licenses](../../LICENSE.md).
+License: FSL-1.1-ALv2.

@@ -1,131 +1,167 @@
 ---
-title: "Testing"
-description: "Test client code against an in-memory server with createTestClient, and permissions end to end with testEngine on a real Postgres."
+navTitle: "Test your app"
+title: "Test the client and server"
+description: "Test optimistic updates, rollback and two offline devices with an in-memory server and explicit control over delivery."
 ---
 
-The examples test the todo app from the [quick start](/docs/quick-start), with [Vitest](https://vitest.dev).
+To test a checkbox, you want to see two moments: what the user sees before the server answers, and what remains after it answers. `createTestClient()` from `@clientdb/client/testing` gives you a real client connected to an in-memory `LoopbackServer`. You can advance delivery yourself, without timers or a database.
 
-## Client code: `createTestClient`
+## Pause before confirmation
 
-`createTestClient` from `@clientdb/client/testing` gives you a real database client wired to an in-memory server: it applies transactions in arrival order, stamps rows with their position, cascades deletes along `onDelete: "cascade"` relations and broadcasts full rows to every connected client, with no permissions. The client starts with the seeded rows.
+The following functions can run inside an async test in any runner. Use `load: "all"` for fixtures you expect to see immediately. The loopback server sends a snapshot, but doesn't implement on-demand loading for lazy models.
 
-```ts title="test/todos.test.ts"
+```ts
 import { createTestClient } from "@clientdb/client/testing";
-import { expect, test } from "vitest";
-import { schema } from "../src/sync/schema";
+import { schema } from "@/sync/schema";
 
-test("renaming a todo", async () => {
-  const { db } = createTestClient(schema, {
+export async function checkConfirmation() {
+  const { db, server } = createTestClient(schema, {
+    load: "all",
+    mode: "manual",
     seed: {
-      user: [{ id: "alice", name: "Alice", email: "alice@example.com" }],
-      project: [{ id: "launch", name: "Launch" }],
+      todo: [{
+        id: "proof",
+        projectId: "launch",
+        authorId: "ada",
+        title: "Proofread the checklist",
+        done: false,
+      }],
     },
-    viewer: { model: "user", id: "alice" },
   });
 
-  const todo = db.todo.create({ projectId: "launch", authorId: db.$viewerId!, title: "New" });
-  await todo.update({ title: "Renamed" }).confirmed;
-  expect(db.todo.get(todo.id)?.title).toBe("Renamed");
-});
+  const todo = db.todo.get("proof");
+  if (!todo) throw new Error("Missing fixture");
+  const handle = todo.update({ done: true });
+  if (!todo.done) throw new Error("Checkbox didn't update immediately");
+
+  db.$flush();
+  if (server.received.length !== 1) throw new Error("Expected one transaction");
+  if (handle.status !== "sent") throw new Error("Expected a pending reply");
+
+  server.deliver();
+  await handle.confirmed;
+  if (db.$pendingCount !== 0) throw new Error("Write still pending");
+}
 ```
 
-Options:
+`db.$flush()` sends the client's queued transactions immediately. `server.deliver()` releases the replies and other changes queued for connected devices. In manual mode, awaiting `confirmed` before delivery would leave the test waiting for itself.
 
-- `viewer`: the signed-in viewer, as a server would report it, for `db.$session` and `db.$viewer`. `null` is an anonymous, read-only session.
-- `latencyMs`: a simulated network delay each way (demos).
-- `online: false` and `setOnline(next)`: offline periods; writes and server packets wait until the client is back online.
-- `server`: share one server between clients, e.g. two devices of the same user.
-- `mode: "manual"`: hold server packets until `server.deliver()`, to test optimistic state and rebase.
-- Every option of `createDatabaseClient` except the transport, such as `readOnly` or `models`.
+## Refuse a write
 
-The server (`LoopbackServer`) can also refuse writes, to test rollbacks and `onTransactionError`: `new LoopbackServer(schema, { validate: (transaction, server) => { … } })`, passed as `server`. `server.serverWrite(operation)` simulates someone else's write.
+Provide a `validate` callback to reject a transaction before the loopback server applies it. Check the error and the original entity, not just the server's copy.
 
-## Permissions and sync: `testEngine`
+```ts
+import { TransactionError } from "@clientdb/client";
+import { createTestClient, LoopbackServer } from "@clientdb/client/testing";
+import { schema } from "@/sync/schema";
 
-`testEngine` from `@clientdb/server/testing` runs a real engine on a real Postgres database, with no HTTP in between, to test what each user receives. It migrates and starts the engine and gives the test a tenant of its own, so tests can share one database. Its writes and `connect()` resolve once connected clients received the result, so tests never wait by hand.
+export async function checkRollback() {
+  const server = new LoopbackServer(schema, {
+    validate() {
+      return { code: "Forbidden", message: "Only the owner can rename this project." };
+    },
+  });
+  server.seed("project", [{ id: "launch", name: "Launch" }]);
+  const { db } = createTestClient(schema, { server, load: "all" });
+  const project = db.project.get("launch");
+  if (!project) throw new Error("Missing project");
 
-```ts title="test/permissions.test.ts"
+  const handle = project.update({ name: "Release" });
+  try {
+    await handle.confirmed;
+    throw new Error("Expected a rejection");
+  } catch (error) {
+    if (!(error instanceof TransactionError)) throw error;
+    if (error.rejection.code !== "Forbidden") throw error;
+  }
+  if (project.name !== "Launch") throw new Error("Rename wasn't rolled back");
+}
+```
+
+The callback can inspect `transaction.operations` and `server.rows`. Return `null` to allow the write. To test a local refusal instead, pass `viewer: null` and assert the write throws `ReadOnlyError` synchronously.
+
+## Disconnect one of two devices
+
+Share a server and take just the phone offline. It should show its own changes immediately. The laptop shouldn't see them until the phone reconnects.
+
+```ts
+import { createTestClient } from "@clientdb/client/testing";
+import { schema } from "@/sync/schema";
+
+export async function checkReconnect() {
+  const laptop = createTestClient(schema, { load: "all", mode: "manual" });
+  const phone = createTestClient(schema, { server: laptop.server, load: "all" });
+
+  phone.setOnline(false);
+  const project = phone.db.project.create({ name: "Launch" });
+  phone.db.$flush();
+  if (laptop.db.project.get(project.id)) throw new Error("Offline write leaked");
+
+  phone.setOnline(true);
+  laptop.server.deliver();
+  if (laptop.db.project.get(project.id)?.name !== "Launch") {
+    throw new Error("Laptop missed the new project");
+  }
+}
+```
+
+## Test client options
+
+`createTestClient(schema, options?)` returns `{ db, server, setOnline }`. Client options such as `models`, `reactivity`, `readOnly`, `autoSave` and `onTransactionError` still apply.
+
+| Option | Default and behavior |
+| --- | --- |
+| `seed` | No rows. Map model names to arrays of row objects. Supply IDs and stored fields; seeding bypasses create defaults. |
+| `server` | New `LoopbackServer` per client. A supplied server owns the rows and delivery mode; `seed` and `mode` on the client are ignored. |
+| `mode` | `"auto"` delivers changes on a microtask. `"manual"` queues them until `deliver()`. The initial snapshot is sent at connection time. |
+| `online` | `true`. `setOnline(false)` holds outgoing writes and incoming packets, including an initial snapshot if started offline. `setOnline(true)` releases them. |
+| `latencyMs` | `0`. A number or function returning milliseconds for each direction. Prefer manual delivery for deterministic tests. |
+| `viewer` | Omitted means no simulated session. `{ model: "user", id: "ada" }` sets the viewer identity; seed the user for `$viewer`. `null` simulates an anonymous read-only session. |
+
+## LoopbackServer controls
+
+`new LoopbackServer(schema, { mode, validate })` accepts either option or neither. `validate(transaction, server)` returns a rejection with `code` and `message`, or `null`. The server supplies the transaction ID.
+
+| Member | Use |
+| --- | --- |
+| `seed(model, rows)` | Populate rows before connecting. Returns arrays in schema field order. Doesn't broadcast. |
+| `snapshot(model)` | Get the current rows as arrays in schema field order. |
+| `rows[model]` | Inspect a map keyed by row ID. |
+| `received` | Inspect incoming `WireTransaction` objects in order, including refused ones. |
+| `serverWrite(operation)` | Apply an `Operation` directly and queue the change for everyone, as if another user wrote it. |
+| `deliver()` | Drain queued packets for all connections. Doesn't flush clients. |
+| `connect(receive)` | Lower-level connection. Can call `receive` before returning a transport with `send()` and `disconnect()`. |
+
+Loopback simulates delivery, not server permissions, SQL constraints, HTTP retries or IndexedDB. Test those with the real [engine](/docs/server/engine) and [HTTP endpoints](/docs/transports/http). For a purely local calculation, `createDatabaseClient({ schema, network: false })` needs no server, but there's no one to confirm writes.
+
+## Test membership against Postgres
+
+Use `testEngine` from `@clientdb/server/testing` with a **dedicated test database**. It runs migrations and starts a real engine. Engine-owned tables use a new tenant per test. Prisma tables share the default tenant, so isolate databases between tests and apply the Prisma schema first.
+
+This check assumes the two viewers and a project are seeded, and Bob's membership is his only way to read that project. `system` bypasses permissions to arrange the test. Make user edits through the connected clients to exercise write rules.
+
+```ts
+import assert from "node:assert/strict";
 import { testEngine } from "@clientdb/server/testing";
-import { expect, test } from "vitest";
-import { permissions } from "../src/sync/permissions";
+import { permissions } from "@/sync/permissions";
 
-test("admins see private todos", async () => {
-  const testing = await testEngine({ permissions, database: process.env.TEST_DATABASE_URL! });
-
-  // typed writes without permission checks
-  await testing.system.user.create({ id: "alice", name: "Alice", email: "alice@example.com" });
-  await testing.system.user.create({ id: "bob", name: "Bob", email: "bob@example.com" });
-  await testing.system.project.create({ id: "launch", name: "Launch" });
-  await testing.system.member.create({ id: "alice-launch", projectId: "launch", userId: "alice", role: "admin" });
-  await testing.system.member.create({ id: "bob-launch", projectId: "launch", userId: "bob", role: "member" });
-  await testing.system.todo.create({ projectId: "launch", authorId: "alice", title: "Shared" });
-  await testing.system.todo.create({ projectId: "launch", authorId: "alice", title: "Alice's notes", isPrivate: true });
-
-  const bob = await testing.connect("bob");
-  expect(bob.db.todo.all.map((todo) => todo.title)).toEqual(["Shared"]);
-
-  await testing.system.member.update("bob-launch", { role: "admin" });
-  expect(bob.db.todo.count).toBe(2); // the private todo moved in
-
-  bob.disconnect(); // goes offline, keeps local state
-  await bob.reconnect(); // catches up from the last sync id
-
-  await testing.close();
-});
+export async function checkRemoval(database: string, membershipId: string) {
+  const testing = await testEngine({ database, permissions });
+  try {
+    const alice = await testing.connect("alice");
+    const bob = await testing.connect("bob");
+    assert.ok(bob.db.project.get("launch"));
+    await testing.system.member.delete(membershipId);
+    assert.equal(bob.db.project.get("launch"), undefined);
+    assert.ok(alice.db.project.get("launch"));
+  } finally {
+    await testing.close();
+  }
+}
 ```
 
-`system` writes only the schema's fields, so a column `omit`ted from it (here `passwordHash`) needs a default in `schema.prisma`, or the row must be created with Prisma.
+`system` writes wait for delivery. After an ordinary client write, await its confirmation and `testing.settled()` before inspecting another device. Use `disconnect()` and `reconnect()` on the returned connection to check catch-up, or `setSession({ readOnly: true })` to change a live session. The helper's `sessionLoad` defaults to `"all"`; set it explicitly to test your route's lower limit.
 
-The session can carry everything a real `session()` callback returns:
+## Why is a task missing?
 
-- `testing.connect("bob", { readOnly: true })`: a read-only session; its writes are refused with `ReadOnly`.
-- `testing.connect("bob", { claims: [staffClaim(true), currentTeamClaim(teamId)] })`: a session with [claims](/docs/guides/permission-recipes#staff-and-other-facts-about-the-session).
-- `await bob.setSession({ claims: [] })`: changes the claims or the read-only flag of a connected client, as a live server does when it checks the session again. Rows the session can no longer read leave `bob.db`.
-- `testing.connect(null)`: an anonymous visitor.
-
-`connectClient(engine, { viewer, tenant, claims, readOnly, load, eviction })` from `@clientdb/server/testing` (also exported by `@clientdb/server`) is the lower-level piece `testEngine` uses: a client on an engine you set up yourself. `load: "lazy"` and `eviction` test a client that loads every model when read, as an admin panel would.
-
-## Why is this todo missing?
-
-Check three facts in order:
-
-1. Is `Todo` in the schema's `sync` list? Is there a read rule for `todo`?
-2. Would that rule let this viewer read this row? Run the actual rule on the server against the smallest example that should work:
-
-```ts title="test/todo-visibility.test.ts"
-import { MemoryData, RuleInterpreter } from "@clientdb/server";
-import { expect, test } from "vitest";
-import { permissions } from "../src/sync/permissions";
-
-test("a teammate sees a shared todo until they leave the project", async () => {
-  const data = new MemoryData();
-  data.put("project", { id: "launch" });
-  data.put("member", { id: "membership", projectId: "launch", userId: "bob", role: "member" });
-  const todo = data.put("todo", { id: "draft", projectId: "launch", authorId: "alice", isPrivate: false });
-  const rules = new RuleInterpreter(permissions, data);
-  const viewer = { id: "bob" };
-
-  expect(await rules.canRead("todo", todo, viewer)).toBe(true);
-  data.remove("member", "membership");
-  expect(await rules.canRead("todo", todo, viewer)).toBe(false);
-});
-```
-
-3. Has the browser loaded it? Check `db.$viewerId`, then the collection's `status`. A `partial` result isn't a complete list. Check filters and `limit`, then `await db.$sync()` to pick up committed changes. The in-memory test doesn't inspect your database or fetch anything.
-
-## Checking rules without a database
-
-`compilePlan(schema, permissions)` compiles your read rules into the [access plan](/docs/server/access-plan); its `plan` is what clients receive, with each term named by its `$.anyOf` label or `defineRule` name (see [Inspecting the compiled rules](/docs/server/engine#inspecting-the-compiled-rules)). A rule that can't be routed throws `AccessCompileError` there, as it does when the engine is created, so a unit test that just builds the plan catches it in CI.
-
-```ts title="test/rules.test.ts"
-import { compilePlan } from "@clientdb/server";
-import { expect, test } from "vitest";
-import { permissions } from "../src/sync/permissions";
-import { schema } from "../src/sync/schema";
-
-test("permissions compile", () => {
-  expect(() => {
-    return compilePlan(schema, permissions);
-  }).not.toThrow();
-});
-```
+Check the viewer, tenant and claims used for that connection. Confirm the user has the right membership and the client loaded the project. [Compile the read plan](/docs/reference/permissions#read-rules-the-engine-can-track) without a database to catch unsupported conditions. Then test the actual [access transition](/docs/server/access-changes) in Postgres: a valid plan alone doesn't prove it grants the intended access.

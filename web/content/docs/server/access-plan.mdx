@@ -1,165 +1,70 @@
 ---
-title: "Tokens and the access plan"
-navTitle: "Access plan"
-description: "How read rules compile into an access plan, which tokens a viewer holds, how clients evaluate the plan, and which rules the compiler rejects (and why)."
+navTitle: "The access plan"
+title: How read access changes
+description: Follow a project membership from a read rule to the tasks Bob gains or loses, even when nobody edits those tasks.
 ---
 
-<Callout type="note" title="Under the hood">
-You don't need this page to use clientdb. It explains how things work inside, for when you're curious or debugging. The short version is [How it works, in 5 pictures](/docs/how-it-works).
-</Callout>
+Put the membership check on `project`. If every task should have exactly the same readers as its project, give `todo` one read rule: `$.canRead(task.project)`. Now Alice can share the entire checklist by adding one `member` row for Bob. She doesn't need to update any tasks.
 
-The engine never evaluates read rules once per user. When it is created, it compiles every read rule from [Permissions](/docs/server/permissions) into an **access plan**: per model, a list of alternatives (terms), each a list of conditions (atoms) that must all hold. The server sends the plan to every client, and both sides use it:
+That choice also applies to future rules. If you later let someone read a project without joining it, they'll get the tasks too. If tasks must stay members-only, use the membership check directly on the task's project instead. See [Writing permissions](/docs/server/permissions) for the rule syntax.
 
-- the server decides who receives each change from the change's own columns, without reading other rows at send time;
-- the client evaluates the plan over the rows it holds, so when access changes it drops exactly what the viewer can no longer read, without asking the server.
+## How can one membership cover a thousand tasks?
 
-## Tokens
+The engine compiles row and restricted-field read rules into an **access plan**. The plan describes the ways a row can be read. A session supplies the facts about who's reading it.
 
-A viewer holds **tokens**, strings of the form `kind|value`:
+For the checklist, the project rule looks for a row in `project.members` whose `userId` matches `$.viewer.id`. The server looks up Bob's memberships and gives his session one **token** per matching project. Think of a token as a pair: “project member” and a project ID. It's a fact the server computed, not a credential Bob can present to grant himself access.
 
-| Token | Who holds it |
-|---|---|
-| `public\|*` | every session, signed-out ones too |
-| `authenticated\|*` | every signed-in session |
-| `user\|<id>` | the viewer itself |
-| `claim:<name>\|*` | sessions whose yes-or-no claim your session callback sets |
-| `claim:<name>\|<value>` | sessions whose claim holds that value: a rule comparing a column with `$.claim(someClaim)` names `claim:<name>\|row[column]` |
-| `<kind>\|<id>` | viewers a membership row puts there: `project.members\|<projectId>` |
-| `<kind>\|*` | viewers whose own row passes a condition, or an explicit group without an anchor |
+| What the rule asks | How the plan checks it |
+| --- | --- |
+| Is Bob a member of this project? | Match the project's ID against Bob's membership tokens. |
+| Can Bob read the project this task belongs to? | Follow `task.projectId` and check the project's whole read rule. |
+| Is this task still open? | Check `task.done` on the task itself. Combine this with a rule that says who can read it. |
 
-Session tokens come from the session alone. The others are **viewer-side tokens**: the engine computes them from your data (for example, a `member` row with `userId = X` gives X the token `project.members|<projectId>`) and keeps them in `clientdb.viewer_tokens`, updating them in the same drain step as the change that grants or revokes them. When a membership row is compared with a claim (`membership.teamId.is($.claim(currentTeamClaim))`), its token is stored with the claim value it needs, and each session holds it only while its claim has that value.
+Each alternative in a rule is a separate path to access. Every check on one path must pass, but one passing path is enough. A restricted field needs both a readable row and a passing path of its own.
 
-## How rules become atoms
+The server uses the plan to filter SQL reads and to decide which changes to send. Bob's device uses the same plan to check the rows it already has. It can follow a task to its project and test Bob's token without downloading Alice's entire membership list. Reading the `member` rows themselves requires a separate rule.
 
-```ts title="src/sync/permissions/todo.ts"
-import { defineModelRules } from "@clientdb/server";
-import { schema } from "../schema";
-import { isAdmin, isMember } from "./project";
+## What changes on Bob's device?
 
-export const todoRules = defineModelRules(schema, "todo", {
-  read: (todo, $) => {
-    return $.anyOf({
-      shared: $.and(isMember(todo.project), todo.isPrivate.is(false)),
-      author: todo.authorId.is($.viewer.id),
-      admin: isAdmin(todo.project),
-    });
-  },
-});
-```
+When Alice adds Bob, the server recomputes his tokens and records the difference. If she corrects a `member` row by changing `userId` from Alice to Bob, the server checks **both** users. A change to `task.title` doesn't require another membership lookup.
 
-compiles to three terms:
+### Bob joins
 
-```text
-todo
-  [shared]  fkToken project.members(projectId) ∧ local isPrivate = false
-  [author]  token user(authorId)
-  [admin]   fkToken project.admin(projectId)
-```
+The new token tells Bob's device which access it gained, but his device can't find tasks it has never seen. For models it loads in full, it asks the server what the new token reveals beyond its previous access. That can include newly visible fields on rows it already has. For lazily loaded data, it rechecks the collections and rows it has loaded. An open checklist can fill in without Bob reopening it.
 
-- `row.authorId.is($.viewer.id)` names the token `user|<authorId>`.
-- A membership (`project.members.some((member) => member.userId.is($.viewer.id))`) becomes a viewer-side kind, named by the row's id (`id` atom) or a foreign key (`fkToken` atom). A filter on the membership row, such as `member.role.is("admin")`, makes a separate kind, so promotion and demotion are just a token gained or lost.
-- Conditions on the row's own columns stay **local** atoms; the client checks them itself.
-- `$.canRead(todo.project)` is an **edge**: the row is readable when its parent is. A condition on the parent's columns (`todo.project.archived.is(false)` next to `$.canRead(todo.project)`) is a **parent** atom.
-- `$.public`, `$.authenticated` and claims name their session tokens.
-- A whole-rule `$.not(…)` of a membership becomes a **deny** atom: the viewer must not hold the token.
-- A [restricted field](/docs/server/permissions#restricted-fields) gets its own terms: the field is readable when the row is and one of them holds.
+### Bob leaves
 
-Print the plan with:
+Bob's device checks its saved rows against the remaining tokens. If membership was his only way to read the project, the project disappears, along with tasks readable only through it. If another rule still lets Bob read a task, it stays. A restricted field he can no longer read becomes `undefined` even if the task stays.
 
-```ts title="scripts/plan.ts"
-import { compilePlan } from "@clientdb/server";
-import { schema } from "../src/sync/schema";
-import { permissions } from "../src/sync/permissions";
+The device remembers the sync position of a removal so an older response can't put the row back. It also retries reads that crossed an access change. This matters even if Bob left and rejoined before the response arrived: he could have missed edits in between.
 
-console.log(JSON.stringify(compilePlan(schema, permissions).plan, null, 2));
-```
+Revocation reaches an [offline device](/docs/storage) when it syncs. It can't take back information Bob already saw. The server checks [writes](/docs/client/mutations) independently of what his device still shows.
 
-## On the server: routing a change
+## When should access depend on the session?
 
-Each captured change is drained into the log once, with the tokens its old and new values name (`user|carol`, `project.members|launch`), and for edge terms its parents' readers. A connection receives the change when its tokens intersect those, and the server decides per recipient from the change itself: an upsert when the new row passes a term for that viewer, a delete when the viewer read the old row but not the new one. Nothing is read per viewer at send time, so a write costs the same whether one person or ten thousand can see it.
+Use a `member` row for a fact that should change across all of Bob's devices. Use a **claim** for a fact your server's `session(request)` callback establishes for this session. For example, a read rule can require a yes-or-no claim as well as membership. An omitted boolean claim counts as false.
 
-## On the client: evaluating the plan
+The server can learn about a changed claim on a request or when it rechecks a live session. The session's tokens can therefore change at the same sync position, without a database write. A rule branch that doesn't test the claim still works without it.
 
-The client evaluates the plan over what it holds, as a least fixpoint: rows passing a term without edges are roots, and rows passing through edges must be reachable from a root. So when a project leaves the device, its todos and their comments go with it, and when the viewer loses `project.admin|launch`, the private todos it granted go, while the ones the viewer authored stay.
+### Limit a session to one project
 
-Because edges are evaluated on the device, every answer ships the parents its rows need. A required relation whose target the rules don't prove readable wherever the row is (a team's owner, for its members) gets a warning when the engine starts; mark it [`.mayBeUnreadable()`](/docs/schema#parents-a-viewer-may-not-read) to make clients type it optional.
+Suppose Bob belongs to two projects but this session should show just one. Require both Bob's user ID and the selected project ID on the **same** `member` row. The server can then use that membership only in sessions with the matching project claim. Switching the claim changes the checklist without changing either membership.
 
-## Viewer-side kind names
+Comparing a project ID to a claim alone checks the selection, not membership. If the selection comes from a URL, verify it in the session callback or keep the membership check in the rule.
 
-Every viewer-side kind has an id, and tokens are built from it, such as `project.members|<projectId>`.
+## What if the compiler can't express the membership?
 
-- **Without a name**, the id comes from the condition's shape, for example `project.members{role∈["admin"]}`. Identical conditions get the same id wherever you wrote them.
-- **With a name**, `defineRule(schema, "project", (project, $) => { … }, { name: "project.admin" })` uses `project.admin`. It is readable in the plan, in errors and in the client's `db.$tokens`, and it doesn't reveal rule details such as role names to the client.
-- **The plan's hash changes** when a rule changes. The engine stores the plan it serves and announces a new one to connected clients with a `plan` action; they revalidate what they hold under it. That is online, but every client reads its data again, so a fixed name avoids it when you only refactor how a rule is written.
+Use an explicit group when the server needs custom logic to decide which projects Bob can read. Anchor `$.group` at the project's ID and define both directions of the lookup in [the permissions API](/docs/reference/permissions):
 
-## Explicit groups
+- `members` answers “Given Bob's user ID, which project IDs does he get?” It returns project IDs, not a list of users.
+- `affects` answers “Given a changed row, whose list could now be different?” Cover every model `members` depends on. The engine passes the old and new rows separately when both exist.
 
-For membership the rule language can't express, declare a group with your own membership function, in the `groups` option of `definePermissions`:
+If you omit a dependency, Bob can have the right list at first and keep the wrong one after an edit. Returning `*` from `affects` recomputes all stored viewers in the tenant. Prefer the affected user IDs when you can identify them.
 
-```ts title="src/sync/permissions/index.ts"
-import { definePermissions } from "@clientdb/server";
-import { schema } from "../schema";
-import { memberRules } from "./member";
-import { projectRules } from "./project";
-import { todoRules } from "./todo";
-import { userRules } from "./user";
+## Why can a required project be missing?
 
-const AUDITOR_EMAILS = (process.env.AUDITOR_EMAILS ?? "").split(",");
+A required foreign key proves the task has a project in Postgres. It doesn't prove Bob can read that project. For example, a second rule might let Bob see an assigned task after he leaves its project.
 
-export const permissions = definePermissions(schema, [userRules, projectRules, memberRules, todoRules], {
-  groups: {
-    auditors: {
-      // the anchors this user belongs to: "*" for a group without one
-      members: async (viewer, db) => {
-        const user = await db.get("user", viewer);
-        return user && AUDITOR_EMAILS.includes(user.email as string) ? ["*"] : [];
-      },
-      // which writes change whose membership ("*" = every user)
-      affects: {
-        user: (row) => {
-          return row.id as string;
-        },
-      },
-    },
-  },
-});
-```
+If that's unintended, require `$.canRead(task.project)` on every path that grants the task. If it's intentional, mark the relation `.mayBeUnreadable()` and handle `task.project` as nullable. `task.projectId` stays required. The engine warns when it can't prove a required relation readable; the check is conservative.
 
-Rules refer to a group by name with `$.group`, alone or anchored at a column of the row; `definePermissions` fails on a name it doesn't define:
-
-```ts title="src/sync/permissions/rules.ts"
-import { defineModelRules } from "@clientdb/server";
-import { schema } from "../schema";
-import { isMember } from "./project";
-
-export const todoRules = defineModelRules(schema, "todo", {
-  read: (todo, $) => {
-    return $.anyOf({ member: isMember(todo.project), auditor: $.group("auditors") });
-  },
-});
-
-// anchored: members() returns project ids, and the rule says which one the row needs
-export const projectRules = defineModelRules(schema, "project", {
-  read: (project, $) => {
-    return $.anyOf({ member: isMember(project), guest: $.group("guests", project.id) });
-  },
-});
-```
-
-## What the compiler rejects
-
-Every read rule must compile to the plan. Rules are rejected with `AccessCompileError` when the engine is created if:
-
-- **A comparison with the viewer is anything but equality with `$.viewer.id`**: no ordering. Filters on the viewer's own row must compare its fields with literals.
-- **A membership reaches the viewer through more than one relation**, or filters membership rows by anything but their own fields.
-- **A condition reads past the row's parent** (`todo.project.team.name`): a condition may read the row's own columns, or its parent's next to `$.canRead` of that parent. Give the parent a rule for the rest.
-- **`$.canRead` reads through more than one relation** (`$.canRead(comment.todo.project)`): an edge is one hop; give the parent a rule that reads the next one.
-- **A rule reads a restricted field**: clients that can't read it couldn't check the rule.
-- **A `$.not` is anything but a whole-rule deny** of single membership conditions.
-- **A read branch has no condition on the viewer**, for example `todo.isPrivate.is(false)` alone. That would let every signed-in user read the row. Write `$.and($.authenticated, todo.isPrivate.is(false))` if that is what you mean, or `$.public` to include signed-out sessions.
-- **One `name` is used for two different conditions**, or names a token kind the plan reserves (`user`, `public`, `authenticated`).
-- **`canRead()` references form a cycle through the row itself**, or a relation is unknown.
-
-<Callout type="tip">
-Write rules have none of these limits: they are evaluated in the write's transaction, not compiled to the plan.
-</Callout>
+A parent that hasn't arrived yet is a different case. If the task depends on that parent, the device asks the server to check the task again with its parents. A missing local copy alone doesn't decide access.

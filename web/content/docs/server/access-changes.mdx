@@ -1,80 +1,31 @@
 ---
-title: "When access changes (move-in and move-out)"
-navTitle: "When access changes"
-description: "When someone gains or loses access, the device drops exactly what the rules no longer allow and reads what they now allow. No data ever reaches a device whose user may not read it."
+navTitle: "Changing access"
+title: "Handle a change in access"
+description: "Test what stays visible when a teammate joins, leaves or changes roles."
 ---
 
-<Callout type="note" title="Under the hood">
-You don't need this page to use clientdb. It explains how things work inside, for when you're curious or debugging. The short version is [How it works, in 5 pictures](/docs/how-it-works).
-</Callout>
+Bob authored a task before leaving the project. Alice should still see the task, but she shouldn't automatically get to keep reading Bob's profile. Bob should lose both the list and its open count. Test these as separate outcomes.
 
-In the todo app, Alice adds Bob to the "Launch" project, later makes him an admin, and one day removes him. Each time, Bob's devices must end up holding exactly what the [rules](/docs/server/permissions) now allow him: the project's todos arrive when he joins, private todos and the invite code arrive when he becomes an admin, and everything leaves when he is removed. You write no code for this; the engine and the client work it out from the [access plan](/docs/server/access-plan) your rules compile to.
+## Invite a member
 
-Access changes in four ways.
+Add a membership through your server. After Bob syncs, the read rules now match a project they didn't match before. Clientdb can send newly readable eager rows even if nobody edited those tasks. Lazy data may still require opening the project to load it. Check the collection's status before treating zero as a final count.
 
-## Someone gains or loses a token
+## Demote an admin
 
-Adding a member, promoting or demoting one, or removing one changes that user's [tokens](/docs/server/access-plan#tokens). The engine recomputes them in the same drain step as the membership change and logs a `tokens` action for the user, which only their devices receive:
+Change Bob's role to member. With a [restricted invitation code](/docs/guides/permission-recipes), Bob keeps the project but loses that field. Render `undefined` as unavailable. Compare field access and row access separately: counting projects alone won't catch an accidentally visible code.
 
-- **Lost tokens:** the device evaluates the access plan over what it holds and drops every row no term grants anymore, and with them the rows readable only through those (a todo's comments go with the todo). A transaction not yet sent that changes a dropped row is refused whole with `AccessLost` (never sent, so its changes to rows the device still reads are undone too, and the rejection is reported); a transaction already sent waits for the server's answer.
-- **Gained tokens:** the device asks the server to revalidate what the token may grant: for eager models, the rows the token grants; for lazy models, what it already loaded (with digests, so collections that didn't change come back as `same`). Collections and server queries on screen settle with the new rows; the rest update the next time they're read.
+## Remove a membership
 
-An answer read before the tokens changed (a load, a server query page, a revalidation in flight) is asked again, so rows the viewer just lost never land from it, and rows it gained aren't missing from it.
+Remove Bob from the project and sync both clients. Bob loses the project unless some other rule still grants access. Alice keeps the tasks. If Bob's profile no longer meets her read rule, the author relation can become `null`. Mark it `mayBeUnreadable` in the schema and give the UI a fallback such as “Former member.”
 
-```text
-Alice makes Bob an admin of Launch
-  everyone reading member bob        ← upsert member bob { role: "admin" }
-  Bob                                ← tokens { add: ["project.admin|launch"] }
-  Bob's device                       → revalidate { token: "project.admin|launch", models: [project, todo, …] }
-                                     ← todo T-2 (private todos of the project), project launch with inviteCode
+The source branch also fixes a case where a reactive `get(id)` or relation didn't notify the UI when the target disappeared. Don't assume that notification fix is in npm 0.9.2. See [version differences](/docs/versions).
 
-Alice makes Bob a plain member again
-  Bob                                ← tokens { remove: ["project.admin|launch"] }
-                                       drops T-2; keeps project launch, without inviteCode
-```
+## Change a session claim
 
-[Restricted fields](/docs/server/permissions#restricted-fields) follow the same tokens: a gained token brings the row again with the field, and a lost one hides the field while the row stays.
+A change stored in a membership row is a database write. A role kept in your auth system is different: the server must resolve a new session before it can observe a new claim. Check [socket renewal](/docs/transports/websocket) and make sure your [session callback](/docs/server/auth) reads current values.
 
-The engine's `onAccessRemoved` hook is called with the session and the tokens it lost (`reason: "rules"`), for audit logs. It receives token names, never row data.
+## Reconnect after losing access
 
-## A claim changes
+Repeat the removal while Bob is offline. His screen can still show saved rows. Once the server receives his attempted edit, it checks the current write rule, not the rule that applied when he went offline. Verify that a refused edit rolls back, the app reports it, and a second authorized viewer never sees that change.
 
-[Claims](/docs/server/permissions#claims-values-the-session-callback-sets) come from your session callback, which the server asks again on every request and, on a live WebSocket, every few minutes. When the answer changes, the device gets the same `tokens` action for the claim's tokens (`claim:support|*`, or `claim:currentTeam|<teamId>` per value): support staff who go off shift lose the projects they could read only as support, and a session whose `currentTeam` changes loses the old team's rows and receives the new team's. Viewer-side tokens that depend on the claim (a membership compared with `$.claim(currentTeamClaim)`) move with it in the same action. `onAccessRemoved` is called with `reason: "claim"`.
-
-## A row moves
-
-A write that changes who may read a row (making a todo private, moving it to another project) is logged once, with the tokens its old and new values name. Each device receives what its user is now allowed:
-
-| Recipient | Receives |
-|---|---|
-| reads the new row | the full row (for a move-in the row is complete, never a patch) |
-| read the old row but not the new one | an id-only `delete`, with no data |
-| neither | nothing |
-
-```text
-Carol makes T-1 private   (project.members|launch → user|carol, project.admin|launch)
-  Carol, Alice  ← upsert todo T-1 { isPrivate: true }
-  Bob           ← delete todo T-1
-```
-
-The server decides from the change itself, never by reading other rows at send time, so a move costs the same however many people it reaches.
-
-### Children follow their parent
-
-Rows whose read rule is `$.canRead(child.parent)` follow their parent on the device: when Bob's device drops T-1, it drops T-1's comments too, because nothing grants them anymore. The server sends no row per comment. When access returns, the parent arrives and the device reads the rows under it again.
-
-### Bulk changes
-
-A statement that changes more than 1,000 rows of one table (`createEngine({ bulkRows })`), and a `TRUNCATE`, are logged as one `invalidate` of the model instead of row by row. Devices revalidate what they hold of it: unchanged collections come back as `same`, changed ones with their rows.
-
-## A rule changes
-
-A deploy with different read rules serves a different access plan. Connected devices receive a `plan` action, stop applying the stream, revalidate everything they hold under the new plan, then resume. See [Changing permissions](/docs/server/migrations#changing-permissions).
-
-## While offline
-
-A device that reconnects catches up from its position: its token changes and the changes it may read since, compacted to the latest per row. It never receives history it had no access to. When the server already pruned that part of its log, the device revalidates what it holds instead, and keeps its unsent changes.
-
-## Checked against a reference implementation
-
-A deterministic simulator runs millions of random histories (writes, membership changes, moves, bulk changes, plan changes, reconnects, lazy loads racing the stream) against a model of the rules. After every step, each simulated device must hold exactly the rows the rules allow, and the wire must never carry data its recipient may not read. Property tests run the same checks against the real engine and client.
+For the mechanism behind these updates, see [how the server routes changes](/docs/server/access-plan).
