@@ -32,10 +32,12 @@ public final class LiveQuery<T: Entity>: AnyLiveQuery {
     ensureLoaded()
     return window
   }
-  /// Number of matching rows, ignoring `limit`. Reading it fetches rows not on the device yet.
+  /// The same as `rows.count`, after applying `limit`. Use `limit(nil).count` for all matches.
   public var count: Int {
     ensureLoaded()
-    return total
+    // Observe the size separately so replacing or reordering rows doesn't invalidate count readers.
+    access(keyPath: \.count)
+    return _window.count
   }
   public private(set) var status: QueryStatus = .complete
   /// True while the rows are being fetched, including a fetch this turn's reads just requested.
@@ -46,7 +48,6 @@ public final class LiveQuery<T: Entity>: AnyLiveQuery {
   }
 
   private var window: [T] = []
-  private var total = 0
 
   @ObservationIgnored let compiled: CompiledQuery
   @ObservationIgnored private weak var db: ClientDB?
@@ -152,10 +153,14 @@ public final class LiveQuery<T: Entity>: AnyLiveQuery {
 
   private func publish() {
     guard let db else { return }
-    let window = compiled.spec.limit.map { Array(members.prefix($0)) } ?? members
-    if window.count != self.window.count || zip(window, self.window).contains(where: { $0.id != $1.id }) {
-      self.window = window.map { db.entity(T.self, $0) }
+    let visible = members.prefix(compiled.spec.limit ?? members.count)
+    let resized = visible.count != _window.count
+    guard resized || zip(visible, _window).contains(where: { $0.id != $1.id }) else { return }
+    let rows = visible.map { db.entity(T.self, $0) }
+    if resized {
+      withMutation(keyPath: \.count) { window = rows }
+    } else {
+      window = rows
     }
-    if total != members.count { total = members.count }
   }
 }

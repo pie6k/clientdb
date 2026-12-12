@@ -8,16 +8,17 @@ iOS 17 / macOS 14+, Swift 6. Linux builds and tests everything except the SwiftU
 
 ## Install
 
-1. Export the schema from your server project, with `exportSchema` from `@clientdb/schema` (the Prisma generator writes it too):
+1. In your server project, save this script as `scripts/export-schema.ts`:
 
 ```ts
-// scripts/export-schema.ts
 import { writeFileSync } from "node:fs";
 import { exportSchema } from "@clientdb/schema";
 import { schema } from "../src/sync/schema";
 
 writeFileSync("clientdb.schema.json", JSON.stringify(exportSchema(schema)));
 ```
+
+Run `npx tsx scripts/export-schema.ts` from the server project root now and whenever the schema changes. If you use Prisma, run `npx prisma generate` first: it generates the TypeScript models, not `clientdb.schema.json`.
 
 2. Add the package. In Xcode: **File → Add Package Dependencies…**, paste `https://github.com/pie6k/clientdb`, choose "Up to Next Major Version" from `0.9.2`, and add the **ClientDB** and **ClientDBSQLite** products to your app target. (`ClientDBCore` comes with them; add it alone only if you build your own client on the replica.)
 
@@ -113,7 +114,7 @@ struct TodosView: View {
 
 More in the [Swift guide](https://clientdb.com/docs/swift):
 
-- Queries chain and stay current as data changes: `db.todos.where(\.done == false).sorted(by: \.createdAt).limit(20)`, relations like `project.todos`, and `db.live(Query<Todo>.where(\.projectId == id))` for a query built elsewhere.
+- Queries chain and stay current as data changes: `let open = project.todos.where(\.done == false).sorted(by: \.createdAt).limit(20)`. `open.count` is `open.rows.count` (at most 20); `open.limit(nil).count` counts all matches. Use `db.live(Query<Todo>.where(\.projectId == id))` for a query built elsewhere.
 - Server queries search rows that aren't on the device: `db.todos.query(where: .contains(\.title, "launch", caseInsensitive: true), sortedBy: \.createdAt, .descending, limit: 20)` returns a `ServerQuery` with `rows`, `status`, `hasMore`, `loadMore()` and `refresh()`. The model's `query` rules on the server say which fields and operators are allowed. Alternatives: `.or([.contains(\.name, text, caseInsensitive: true)], [.contains(\.email, text, caseInsensitive: true)])`.
 - Writes: `create`, `update`, `archive`, `delete`, `db.transaction { … }` for several changes saved together, and `db.undo()`.
 - Cascades follow the schema's `onDelete`: deleting a team deletes the rows whose relation to it says `cascade` (`onDelete: Cascade` in `schema.prisma`), and undo restores them; `setNull` references are cleared and `restrict` ones refuse the delete. A row counts as archived (`isArchived`, hidden by default) while any row it cascades from is archived.

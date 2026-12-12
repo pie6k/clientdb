@@ -124,10 +124,12 @@ struct ClientTests {
 
     let query = team.issues
     let rowsProbe = ChangeProbe { _ = query.rows }
+    let countProbe = ChangeProbe { _ = query.count }
     try issue.update { $0.title = "C" }
     #expect(!rowsProbe.fired, "a field change that keeps the window doesn't re-publish rows")
     _ = try db.issues.create(.init(teamId: team.id, title: "D"))
     #expect(rowsProbe.fired)
+    #expect(countProbe.fired)
   }
 
   @Test func chainedQueries() throws {
@@ -137,12 +139,24 @@ struct ClientTests {
     }
     let query = db.issues.where(\.teamId == team.id, \.title >= "b").sorted(by: \.title).limit(3)
     #expect(query.rows.map(\.title) == ["b", "c", "d"])
-    #expect(query.count == 4)
+    #expect(query.count == 3)
+    let matches = query.limit(nil)
+    #expect(matches.count == 4)
+    let empty = query.limit(0)
+    #expect(empty.isEmpty)
+    #expect(empty.count == 0)
+
+    let rowsProbe = ChangeProbe { _ = query.rows }
+    let countProbe = ChangeProbe { _ = query.count }
     try db.issues["i1"]!.update { $0.title = "z" }
-    #expect(query.rows.map(\.title) == ["b", "c", "d"])
-    #expect(query.count == 5)
+    #expect(matches.count == 5)
+    #expect(query.count == query.rows.count)
+    #expect(!rowsProbe.fired, "the new match falls outside the window")
+    #expect(!countProbe.fired)
     try db.issues["i0"]!.update { $0.title = "a" }
     #expect(query.rows.map(\.title) == ["b", "d", "e"])
+    #expect(rowsProbe.fired)
+    #expect(!countProbe.fired, "the window changed but its size stayed the same")
     #expect(db.issues.sorted(by: \.updatedAt, .descending).rows.map(\.id) == ["i4", "i3", "i2", "i1", "i0"])
     #expect(db.live(Query<Issue>.where(\.teamId == team.id, \.title >= "b").sorted(by: \.title).limit(3)) === query, "interned by spec")
     #expect(db.issues.where(.oneOf(\.title, ["a", "z"])).count == 2)

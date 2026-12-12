@@ -14,15 +14,7 @@ The Swift client syncs with the same server as your web app. Each device keeps i
 
 ## Setup
 
-1. Export the schema from the server project (the Prisma generator writes it too):
-
-```ts title="scripts/export-schema.ts"
-import { writeFileSync } from "node:fs";
-import { exportSchema } from "@clientdb/schema";
-import { schema } from "../src/sync/schema";
-
-writeFileSync("clientdb.schema.json", JSON.stringify(exportSchema(schema)));
-```
+1. Save the [schema export script](/docs/schema#exporting-the-schema-for-other-clients) as `scripts/export-schema.ts` in your server project. From the project root, run `npx tsx scripts/export-schema.ts` now and whenever the schema changes. If you use Prisma, run `npx prisma generate` first: it generates the TypeScript models, not `clientdb.schema.json`.
 
 2. Put `clientdb.schema.json` in your app target's sources and add the plugin:
 
@@ -75,10 +67,10 @@ Staff can repair rows a backend changed without clientdb noticing: `try await cu
 Entities are `Observable` per field; queries are maintained incrementally.
 
 ```swift
-let open = db.todos.where(\.projectId == projectID, \.done == false).sorted(by: \.updatedAt, .descending).limit(50)
-open.rows      // [Todo]
-open.count     // ignoring the limit
-project.todos  // the same kind of query, shared per project
+let open = project.todos.where(\.done == false).sorted(by: \.createdAt, .descending).limit(50)
+open.rows              // [Todo]
+open.count             // open.rows.count, at most 50
+open.limit(nil).count  // all open todos in this project
 ```
 
 ## Lazy models load when read
