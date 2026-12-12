@@ -6,7 +6,7 @@ import { generateId } from "@clientdb/schema";
 import { clientdbHandler, connectClient, createSession, type SyncEngine } from "@clientdb/server";
 import { issuesPermissions } from "./issuesPermissions";
 import { describePg, freshEngine } from "./pg";
-import { PROTOCOL_VERSION, clientHeaders } from "@clientdb/core";
+import { clientHeaders } from "@clientdb/core";
 
 const tenant = "pull";
 const cleanups: (() => Promise<void> | void)[] = [];

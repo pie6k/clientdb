@@ -312,7 +312,7 @@ describe("compilePlan", () => {
 
     it("$.not of anything but a membership, an explicit group, a claim or the row's own columns", () => {
       reject([rules("member", { read: (row, $) => $.and($.authenticated, $.not($.canRead(row.team))) })], /\$\.not\(canRead\(team\)\) isn't supported; \$\.not applies to a viewer-side membership/);
-      reject([rules("member", { read: (row, $) => $.not($.public) })], /\$\.not\(public\) isn't supported/);
+      reject([rules("member", { read: (_row, $) => $.not($.public) })], /\$\.not\(public\) isn't supported/);
       reject([rules("project", { read: (row, $) => $.and($.authenticated, $.not(row.tasks.some((task) => task.status.is("open")))) })], /\$\.not\(∃tasks\(status="open"\)\) isn't supported/);
       const denied = build([rules("org", { read: (row, $) => $.and($.not($.group("orgAdmins", row.id)), $.not($.claim(staffClaim))) })]).plan.models.org!.read;
       expect(denied).toEqual([{ atoms: [{ type: "deny", token: { type: "id", kind: "orgAdmins" } }, { type: "deny", token: { type: "claim", name: "staff" } }, { type: "authenticated" }] }]);

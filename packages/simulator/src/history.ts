@@ -137,7 +137,7 @@ export class Sim {
       }
       return this.world.statement(
         xid,
-        (read, rows) => {
+        (_read, rows) => {
           if (kind < 0.45) {
             // Update one column of one row.
             const model = r.pick<ModelName>([...MUTABLE, "user"]);

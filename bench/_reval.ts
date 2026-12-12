@@ -7,15 +7,13 @@ import { generateId } from "@clientdb/schema";
 import { connectClient, createEngine, createSession, defineModelRules, definePermissions, defineRule } from "@clientdb/server";
 
 /**
- * Access changes end to end on the issues example (as in bench/server.ts): promote a member to admin until every
- * hidden issue is on their client, demote until they are gone, hide one issue until it leaves. Medians of RUNS.
- * Requires CLIENTDB_TEST_PG.
+ * Profile ten revalidations after promoting an issue tracker member to admin.
+ * Requires CLIENTDB_TEST_PG. Open prof-reval.cpuprofile in a CPU profiler.
  */
 const PG_URL = process.env.CLIENTDB_TEST_PG;
 if (!PG_URL) throw new Error("Set CLIENTDB_TEST_PG");
 const VISIBLE = Number(process.env.VISIBLE ?? 20_000);
 const HIDDEN = Number(process.env.HIDDEN ?? 5_000);
-const RUNS = Number(process.env.RUNS ?? 5);
 
 const isMember = defineRule(issuesSchema, "team", (team, $) => team.members.some((m) => m.userId.is($.viewer.id)), { name: "team.member" });
 const isAdmin = defineRule(issuesSchema, "team", (team, $) => team.members.some((m) => $.and(m.userId.is($.viewer.id), m.role.is("admin"))), { name: "team.admin" });
@@ -34,7 +32,6 @@ const permissions = definePermissions(issuesSchema, [
   defineModelRules(issuesSchema, "comment", { read: (c, $) => $.canRead(c.issue) }),
 ]);
 
-const median = (values: number[]) => +[...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!.toFixed(1);
 const until = async (done: () => boolean) => {
   while (!done()) await new Promise((resolve) => setImmediate(resolve));
 };
@@ -97,7 +94,7 @@ async function main() {
       times.push(performance.now() - t);
     }
     const { profile } = await inspector.post("Profiler.stop");
-    writeFileSync("/tmp/prof-r/prof-reval.cpuprofile", JSON.stringify(profile));
+    writeFileSync("prof-reval.cpuprofile", JSON.stringify(profile));
     console.log("revalidate ms", times.map((t) => t.toFixed(1)).join(" "));
     bobClient.disconnect();
   } finally {

@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, expectTypeOf, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { WireTransaction } from "@clientdb/core";
 import { createDatabaseClient } from "@clientdb/client";
 import { createSchema, declareClaim, generateId, model, t } from "@clientdb/schema";

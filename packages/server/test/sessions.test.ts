@@ -40,7 +40,7 @@ const workPermissions = definePermissions(workSchema, [
       return $.anyOf({ member: isMember(row), staff: $.claim(staffClaim) });
     },
   }),
-  defineModelRules(workSchema, "membership", { read: (row, $) => isMember(row.team) }),
+  defineModelRules(workSchema, "membership", { read: (row) => isMember(row.team) }),
   defineModelRules(workSchema, "project", {
     read: (row, $) => $.or(isMember(row.team), $.and($.claim(staffClaim), $.not(row.secret))),
     update: { when: (row) => isMember(row.team), fields: ["name"] },
