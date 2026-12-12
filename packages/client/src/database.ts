@@ -30,7 +30,6 @@ import {
   type ServerMessage,
   type SessionPermission,
   type SessionState,
-  type SessionViewer,
   type StreamMessage,
   type SyncPacket,
   type WireRow,
@@ -630,9 +629,7 @@ const SERVER_MESSAGES: ReadonlySet<string> = new Set<ServerMessage["type"]>(["he
 
 interface Driver {
   start(): void;
-  readonly started: boolean;
   ready(): Promise<void>;
-  readonly status: SyncStatus;
   readonly role: "leader" | "follower";
   sync(): Promise<void>;
   /**
@@ -671,126 +668,52 @@ const SESSION_RECONNECT_MS = 10_000;
 /** The driver was closed (`$close()`, `$clear()`): what it was doing stops before it reaches the view or storage. */
 class DriverClosed extends Error {}
 
-function createDriver(host: DriverHost): Driver {
-  const { view, http, storage, options } = host;
-  const realtime = !!options.live;
-  const load = options.load ?? "schema";
-  const lazy = load === "lazy";
-  const multiTab = tabsOf(options, storage);
-  /**
-   * Interest-scoped delivery: tabs share the leader's stream, and the leader doesn't know which rows the other tabs
-   * keep, so multi-tab clients ask for every change.
-   */
-  const scoped = !multiTab;
-  /** The interest set the server has from this client's last answered pull: later pulls name it by hash or change it. */
-  let sentInterest: { readonly hash: string; readonly addresses: ReadonlySet<string> } | null = null;
-  const tabName = multiTab?.name ?? "";
-  const tabId = randomId();
-  const ready = new Deferred();
-  const closedSignal = new Deferred();
-  const cleanups: (() => void)[] = [];
-  const followerSyncs = new Map<string, () => void>();
+/** A follower can adopt a session in memory before it becomes responsible for persisting it. */
+function createSession(view: ClientView, storage: ClientStorage | null, ensureOpen: () => void, reset: () => void, announceReset: () => void) {
+  let stored: SessionState | undefined;
 
-  let started = false;
-  let status: SyncStatus = "idle";
-  let role: "leader" | "follower" = multiTab ? "follower" : "leader";
-  /**
-   * Once closed, nothing this driver still receives (a pull or bootstrap in flight, a socket message, a storage read)
-   * reaches the view or storage: after `$clear()` it would bring back the previous viewer's data.
-   */
-  let closed = false;
-  const requests = new AbortController();
-  function ensureOpen() {
-    if (closed) throw new DriverClosed();
+  function restore(session: SessionState | undefined) {
+    stored = session;
+    if (session !== undefined) view.setSession(session);
   }
-  /** An outdated client or a refused session: no retries until something starts syncing again. */
-  let stopped = false;
-  let offline = false;
-  let socket: WebSocket | null = null;
-  let attempt = 0;
-  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  let networkStarted = false;
-  let retryAttempt = 0;
-  let retryTimer: ReturnType<typeof setTimeout> | null = null;
-  let channel: BroadcastChannel | null = null;
-  /** The pull (or live barrier) in flight, and the one queued behind it, shared by every caller meanwhile. */
-  let pulling: Promise<void> | null = null;
-  let queuedPull: Promise<void> | null = null;
-  let pullsStarted = 0;
-  /** `afterSync()` callers: resolved by the first pull numbered above `after` that succeeds. */
-  const syncWaiters = new Set<{ readonly after: number; readonly resolve: () => void }>();
-  /** The socket once its `hello` is sent, and its barriers waiting for `synced` (resolved with false when it closes). */
-  let liveSocket: WebSocket | null = null;
-  const barriers = new Map<string, (answered: boolean) => void>();
-  /**
-   * An answer showed the requests' session holding other tokens than the socket's (a cookie switched to another role
-   * of the same user): the socket reconnects, so the server resolves its session from the current credentials. At
-   * most once per `SESSION_RECONNECT_MS`, in case both keep disagreeing.
-   */
-  let sessionReconnectAt = -Infinity;
-  view.replica.onSessionDiverged = () => {
-    if (!liveSocket || Date.now() - sessionReconnectAt < SESSION_RECONNECT_MS) return;
-    sessionReconnectAt = Date.now();
-    // A sync token carries the session it was minted with: the reconnect asks for a new one.
-    http.forgetLiveToken();
-    liveSocket.close();
-  };
-  cleanups.push(() => {
-    view.replica.onSessionDiverged = null;
-  });
-  let connecting: Promise<void> | null = null;
-  /** A fresh load after the server answered `reset` (see `startOver`). */
-  let starting: Promise<void> | null = null;
-  /** A revalidation of everything held after the server answered `revalidate`: the socket reconnects after it. */
-  let revalidating: Promise<void> | null = null;
-  /** Replays not answered yet (this tab's and followers'), by id prefixed with the asking tab's id: resent on every pull or socket. */
-  const replays = new Map<string, Replay>();
-  let pushScheduled = false;
-  /** The session the stored data belongs to (undefined: nothing stored or never verified). */
-  let storedSession: SessionState | undefined;
-  /** Transactions sent on the current WebSocket connection. */
-  const sentOnSocket = new Set<string>();
-  /** Own unconfirmed transactions already written to the storage outbox, with the base written. */
-  const journaled = new Map<string, string | undefined>();
-  /** Transactions this socket sent first (see `outgoing`). */
-  let firstSentOnSocket: FirstSent = { own: [], others: [] };
-  /** Eager models whose stored rows were dropped: the leader fetches them before resuming, retrying until it succeeds. */
-  let staleModels: readonly string[] = [];
-  const report = (error: unknown) => {
-    if (!closed) host.report(error);
-  };
 
-  function setStatus(next: SyncStatus) {
-    status = next;
-    host.setStatus(next);
-    if (role === "leader") channel?.postMessage({ t: "status", status: next } satisfies TabMessage);
+  function persist(session: SessionState | undefined) {
+    if (!storage || !session || (stored && sameSession(stored, session))) return;
+    stored = session;
+    return storage.setSession(session);
   }
 
   /**
    * Applies the session the server verified. When stored data belongs to another viewer, it is deleted (in
    * memory and on disk) and `ViewerChanged` asks the caller to start over with a bootstrap.
    */
-  async function verifiedSession(session: SessionState, midStream: boolean) {
+  async function verify(message: SessionState, midStream: boolean) {
     ensureOpen();
-    const previous: SessionViewer | undefined = storedSession !== undefined ? storedSession.viewer : view.viewer;
-    if (previous !== undefined && !sameViewer(previous, session.viewer)) {
-      view.clear();
-      journaled.clear();
-      replays.clear();
+    const session = sessionOf(message);
+    const previous = stored !== undefined ? stored.viewer : view.viewer;
+    const changed = previous !== undefined && !sameViewer(previous, session.viewer);
+    if (changed) {
+      reset();
       await storage?.clear();
       ensureOpen();
-      channel?.postMessage({ t: "reset" } satisfies TabMessage);
-      storedSession = undefined;
-      if (midStream) {
-        view.setSession(session);
-        throw new ViewerChanged();
-      }
+      announceReset();
+      stored = undefined;
     }
     view.setSession(session);
-    if (storage && !(storedSession && sameSession(storedSession, session))) {
-      storedSession = session;
-      await storage.setSession(session);
-    }
+    if (changed && midStream) throw new ViewerChanged();
+    const saving = persist(session);
+    if (saving) await saving;
+  }
+
+  return { restore, persist, verify };
+}
+
+/** Tracks this tab's durable bases. A leader also drains other tabs' writes from the shared journal. */
+function createOutbox(view: ClientView, storage: ClientStorage | null, shared: boolean, ensureOpen: () => void) {
+  const journaled = new Map<string, string | undefined>();
+
+  function remember(transactions: readonly WireTransaction[]) {
+    for (const tx of transactions) journaled.set(tx.clientTransactionId, tx.baseSyncId);
   }
 
   /**
@@ -799,21 +722,26 @@ function createDriver(host: DriverHost): Driver {
    * this send stamps, which count as never sent again if the server refuses the request unapplied (`unsend`).
    */
   async function outgoing(): Promise<{ transactions: WireTransaction[]; firstSent: FirstSent }> {
-    const stored = storage && multiTab ? await storage.outbox() : [];
+    const stored = storage && shared ? await storage.outbox() : [];
     ensureOpen();
-    const storedBases = new Map(stored.flatMap((tx) => (tx.baseSyncId === undefined ? [] : [[tx.clientTransactionId, tx.baseSyncId] as const])));
+    const storedBases = new Map<string, string>();
+    for (const tx of stored) if (tx.baseSyncId !== undefined) storedBases.set(tx.clientTransactionId, tx.baseSyncId);
     const own = view.stampOutbox(storedBases);
     // Taken with the stamping: a transaction made while the bases are journaled has none, and goes with the next send.
-    const mine = view.unconfirmed();
+    const transactions = view.unconfirmed();
     await journal();
     ensureOpen();
-    const ids = new Set(mine.map((tx) => tx.clientTransactionId));
+    if (!stored.length) return { transactions, firstSent: { own, others: [] } };
     const syncId = view.replica.syncId;
-    const others = stored.filter((tx) => !ids.has(tx.clientTransactionId));
-    const stamped = syncId === null ? [] : others.filter((tx) => tx.baseSyncId === undefined).map((tx) => ({ ...tx, baseSyncId: syncId }));
+    const ids = new Set(transactions.map((tx) => tx.clientTransactionId));
+    const stamped: WireTransaction[] = [];
+    for (const tx of stored) {
+      if (ids.has(tx.clientTransactionId)) continue;
+      if (syncId !== null && tx.baseSyncId === undefined) stamped.push({ ...tx, baseSyncId: syncId });
+      else transactions.push(tx);
+    }
     if (stamped.length) await storage!.outboxPut(stamped);
-    const stampedIds = new Set(stamped.map((tx) => tx.clientTransactionId));
-    return { transactions: [...mine, ...others.filter((tx) => !stampedIds.has(tx.clientTransactionId)), ...stamped], firstSent: { own, others: stamped } };
+    return { transactions: transactions.concat(stamped), firstSent: { own, others: stamped } };
   }
 
   /** The server refused the request unapplied (`reset`): what it sent first counts as never sent. */
@@ -830,17 +758,312 @@ function createDriver(host: DriverHost): Driver {
     const ids = new Set(current.map((tx) => tx.clientTransactionId));
     const changed = current.filter((tx) => !journaled.has(tx.clientTransactionId) || journaled.get(tx.clientTransactionId) !== tx.baseSyncId);
     const removed = [...journaled.keys()].filter((id) => !ids.has(id));
-    for (const tx of changed) journaled.set(tx.clientTransactionId, tx.baseSyncId);
+    remember(changed);
     for (const id of removed) journaled.delete(id);
     await storage.outboxPut(changed);
     await storage.outboxDelete(removed);
   }
 
+  function settle(packet: SyncPacket, report: (error: unknown) => void) {
+    const settled = [...(packet.confirmed ?? []), ...(packet.rejected ?? []).map((r) => r.clientTransactionId)];
+    if (settled.length && storage) void storage.outboxDelete(settled).catch(report);
+    void journal().catch(report);
+  }
+
+  return { remember, clear: () => journaled.clear(), journal, outgoing, unsend, settle };
+}
+
+/** Pull and live hello both ask for confirmations for other tabs and clients from before a reload. */
+function otherClients(transactions: readonly WireTransaction[], own: string) {
+  return [...new Set(transactions.map((tx) => tx.clientId).filter((id) => id !== own))];
+}
+
+/** All send bookkeeping dies with the socket. */
+interface Connection {
+  readonly ws: WebSocket;
+  readonly sent: Set<string>;
+  firstSent: FirstSent;
+  /** Null until hello is sent. A disconnect answers every outstanding barrier with false (fall back to HTTP). */
+  barriers: Map<string, (answered: boolean) => void> | null;
+}
+
+function createLiveTransport(
+  { view, http, options }: DriverHost,
+  outbox: ReturnType<typeof createOutbox>,
+  session: ReturnType<typeof createSession>,
+  events: {
+    signal: AbortSignal;
+    scoped: boolean;
+    replays: ReadonlyMap<string, Replay>;
+    report(error: unknown): void;
+    failed(error: unknown): void;
+    opened(): void;
+    online(): void;
+    disconnected(code: number | undefined, error: ErrorMessage | null): void;
+    onServerPacket(packet: SyncPacket): void;
+    onReplay(result: ReplayResult): void;
+    recover(reason: "reset" | "revalidate"): Promise<void>;
+  },
+) {
+  const { signal, report, failed, onServerPacket, onReplay } = events;
+  const load = options.load ?? "schema";
+  let current: Connection | null = null;
+  let sessionReconnectAt = -Infinity;
+
+  // The HTTP session has other tokens than the socket's. Reconnect with fresh credentials, rate limited
+  // in case the two keep disagreeing.
+  view.replica.onSessionDiverged = () => {
+    if (!current?.barriers || Date.now() - sessionReconnectAt < SESSION_RECONNECT_MS) return;
+    sessionReconnectAt = Date.now();
+    http.forgetLiveToken();
+    current.ws.close();
+  };
+
+  function send(connection: Connection, transactions: readonly WireTransaction[]) {
+    if (!transactions.length) return;
+    for (const tx of transactions) connection.sent.add(tx.clientTransactionId);
+    connection.ws.send(JSON.stringify({ type: "transactions", transactions } satisfies ClientMessage));
+  }
+
+  async function deliver() {
+    const connection = current;
+    if (connection?.ws.readyState !== 1) return;
+    const { transactions, firstSent } = await outbox.outgoing();
+    if (current !== connection) return outbox.unsend(firstSent);
+    const unsent = transactions.filter((tx) => !connection.sent.has(tx.clientTransactionId));
+    if (!unsent.length) return;
+    const previous = connection.firstSent;
+    connection.firstSent = { own: [...previous.own, ...firstSent.own], others: [...previous.others, ...firstSent.others] };
+    send(connection, unsent);
+  }
+
+  /** False before hello or when the connection drops: the driver falls back to a pull. */
+  async function barrier(): Promise<boolean> {
+    const connection = current;
+    if (!connection?.barriers) return false;
+    await deliver();
+    if (current !== connection) return false;
+    const id = randomId();
+    const { barriers } = connection;
+    const answered = new Promise<boolean>((resolve) => barriers.set(id, resolve));
+    connection.ws.send(JSON.stringify({ type: "sync", id } satisfies ClientMessage));
+    return answered;
+  }
+
+  function endBarriers(connection: Connection | null) {
+    if (!connection?.barriers) return;
+    for (const resolve of connection.barriers.values()) resolve(false);
+    connection.barriers.clear();
+  }
+
+  function sendInterest(ws: WebSocket, add: readonly string[], asked: Iterable<Replay>) {
+    if (add.length) ws.send(JSON.stringify({ type: "interest", add } satisfies ClientMessage));
+    for (const replay of asked) ws.send(JSON.stringify({ type: "interest", add: [], replay } satisfies ClientMessage));
+  }
+
+  async function open() {
+    const WS = options.WebSocket ?? globalThis.WebSocket;
+    const url = await http.liveUrl();
+    if (signal.aborted) return;
+    const ws = new WS(url);
+    const connection: Connection = { ws, sent: new Set(), firstSent: { own: [], others: [] }, barriers: null };
+    current = connection;
+    let renewTimer: ReturnType<typeof setTimeout> | null = null;
+    // The server closes a token socket when its token expires: send a new one a little before.
+    const scheduleRenewal = () => {
+      const expiresAt = http.liveTokenExpiresAt;
+      if (expiresAt === null) return;
+      const remaining = expiresAt - Date.now();
+      renewTimer = setTimeout(
+        () => {
+          if (current !== connection) return;
+          http.renewLiveToken().then((token) => {
+            if (current !== connection || ws.readyState !== 1) return;
+            ws.send(JSON.stringify({ type: "token", token } satisfies ClientMessage));
+            scheduleRenewal();
+          }, report);
+        },
+        Math.max(0, remaining - Math.min(30_000, remaining / 5)),
+      );
+    };
+    ws.onopen = () => {
+      scheduleRenewal();
+      events.opened();
+      void outbox.outgoing().then(({ transactions, firstSent }) => {
+        if (signal.aborted) return;
+        if (current !== connection) return outbox.unsend(firstSent);
+        connection.firstSent = firstSent;
+        const addresses = events.scoped ? view.replica.interest() : undefined;
+        ws.send(
+          JSON.stringify({
+            type: "hello",
+            protocol: PROTOCOL_VERSION,
+            schema: http.schemaId,
+            clientId: view.clientId,
+            planHash: http.planHash(),
+            sinceSyncId: view.replica.syncId,
+            knownTokens: [...view.replica.tokens],
+            clientIds: otherClients(transactions, view.clientId),
+            ...(load === "schema" ? {} : { load }),
+            ...(addresses ? { interest: addresses } : {}),
+          } satisfies ClientMessage),
+        );
+        send(connection, transactions);
+        sendInterest(ws, [], events.replays.values());
+        connection.barriers = new Map();
+        events.online();
+      }, report);
+    };
+    /** The `error` the server sent before closing: the close code decides, the error adds its detail. */
+    let lastError: ErrorMessage | null = null;
+    ws.onmessage = (event) => {
+      if (signal.aborted) return;
+      const message = JSON.parse(String(event.data)) as ServerMessage;
+      if (!SERVER_MESSAGES.has(message.type) || (message.type === "error" && !isErrorCode(message.code))) {
+        failed(protocolMismatch());
+        ws.close();
+        return;
+      }
+      if (message.type === "packet") onServerPacket(message.packet);
+      else if (message.type === "replay") onReplay(message);
+      else if (message.type === "reset" || message.type === "revalidate") {
+        // Nothing applied: the reconnect waits for a fresh load or revalidation.
+        void outbox
+          .unsend(connection.firstSent)
+          .then(() => events.recover(message.type))
+          .catch(report);
+      } else if (message.type === "synced") {
+        if (message.syncId !== null) onServerPacket({ syncId: message.syncId, actions: [] });
+        connection.barriers?.get(message.id)?.(true);
+        connection.barriers?.delete(message.id);
+      } else if (message.type === "hello" || message.type === "session") {
+        if (message.type === "hello") {
+          http.limits = message.limits;
+          http.versionChanged(message.compatibility, message.schema);
+          if (message.compatibility === "reloadRequired") {
+            failed(new SchemaOutdatedError(message.schema, http.schemaId));
+            ws.close();
+            return;
+          }
+        }
+        void session.verify(message, true).catch((error) => {
+          if (error instanceof ViewerChanged) ws.close();
+          else report(error);
+        });
+      } else if (message.code !== "SchemaUnknown") {
+        lastError = message;
+      }
+    };
+    ws.onclose = (event: { readonly code?: number }) => {
+      if (renewTimer) clearTimeout(renewTimer);
+      if (current === connection) current = null;
+      endBarriers(connection);
+      events.disconnected(event.code, lastError);
+    };
+    ws.onerror = () => {};
+  }
+
+  return {
+    open,
+    deliver,
+    barrier,
+    interest(add: readonly string[], asked: readonly Replay[]) {
+      if (current?.barriers) sendInterest(current.ws, add, asked);
+    },
+    get socket() {
+      return current?.ws;
+    },
+    cancelBarriers() {
+      endBarriers(current);
+    },
+  };
+}
+
+function createDriver(host: DriverHost): Driver {
+  const { view, http, storage, options } = host;
+  const realtime = !!options.live;
+  const load = options.load ?? "schema";
+  const multiTab = tabsOf(options, storage);
+  // A leader doesn't know which rows other tabs hold: multi-tab clients ask for every change.
+  const scoped = !multiTab;
+  const tabId = randomId();
+  const ready = new Deferred();
+  // Aborting stops incoming work immediately, but the leader lock must wait for storage to close.
+  const storageClosed = new Deferred();
+  const cleanups: (() => void)[] = [];
+  const followerSyncs = new Map<string, () => void>();
+  const requests = new AbortController();
+  const { signal } = requests;
+  function ensureOpen() {
+    if (signal.aborted) throw new DriverClosed();
+  }
+  function report(error: unknown) {
+    if (!signal.aborted) host.report(error);
+  }
+
+  // All started tabs journal writes. Only the leader moves on to running the network.
+  let phase: "idle" | "started" | "network" = "idle";
+  let status: SyncStatus = "idle";
+  let role: "leader" | "follower" = multiTab ? "follower" : "leader";
+  let channel: BroadcastChannel | null = null;
+  let followerRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** An outdated client or refused session stops waiting for sync; going offline just pauses retries. */
+  let stopped = false;
+  let offline = false;
+  /** Socket closes and failed requests back off independently. */
+  let reconnectAttempt = 0;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryAttempt = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let connecting: Promise<void> | null = null;
+  let schemaRegistration: Promise<void> | null = null;
+  const recovering: { reset?: Promise<void>; revalidate?: Promise<void> } = {};
+  let pushScheduled = false;
+  let staleModels: readonly string[] = [];
+  /** The pull (or live barrier) in flight, and the one queued behind it, shared by every caller meanwhile. */
+  let pulling: Promise<void> | null = null;
+  let queuedPull: Promise<void> | null = null;
+  const syncWaiters = new Set<() => void>();
+  /** Interest at the last answered pull, and replays not answered yet (including followers'). */
+  let sentInterest: { readonly hash: string; readonly addresses: ReadonlySet<string> } | null = null;
+  const replays = new Map<string, Replay>();
+  const outbox = createOutbox(view, storage, !!multiTab, ensureOpen);
+  function clearViewer() {
+    view.clear();
+    outbox.clear();
+    replays.clear();
+  }
+  const session = createSession(view, storage, ensureOpen, clearViewer, () => channel?.postMessage({ t: "reset" } satisfies TabMessage));
+  const live = createLiveTransport(host, outbox, session, {
+    signal, scoped, replays, report, failed, onServerPacket, onReplay, recover, disconnected,
+    opened() {
+      reconnectAttempt = 0;
+      retryAttempt = 0;
+    },
+    online() {
+      stopped = false;
+      setStatus("online");
+      ready.resolve();
+      // An `$action` whose sync failed is still waiting for one.
+      if (syncWaiters.size) void sync().catch(report);
+    },
+  });
+  cleanups.push(() => {
+    view.replica.onSessionDiverged = null;
+  });
+
+  function setStatus(next: SyncStatus) {
+    status = next;
+    host.setStatus(next);
+    if (role === "leader") channel?.postMessage({ t: "status", status: next } satisfies TabMessage);
+  }
+
   /** New local transactions: journal them, then send (leader) or tell the leader (follower). */
   function onLocalTxs() {
     view.markAllSent();
-    if (!started) return;
-    void journal()
+    if (phase === "idle") return;
+    void outbox
+      .journal()
       .then(() => {
         if (role === "follower") channel?.postMessage({ t: "outbox" } satisfies TabMessage);
         else void deliver();
@@ -850,17 +1073,9 @@ function createDriver(host: DriverHost): Driver {
 
   /** Leader: sends what the server hasn't seen on this connection (realtime) or pushes via pull. */
   async function deliver() {
-    if (closed || role !== "leader") return;
+    if (signal.aborted || role !== "leader") return;
     if (!realtime) return schedulePush();
-    const ws = socket;
-    if (ws?.readyState !== 1) return;
-    const { transactions: all, firstSent } = await outgoing();
-    if (socket !== ws) return unsend(firstSent);
-    const transactions = all.filter((tx) => !sentOnSocket.has(tx.clientTransactionId));
-    if (!transactions.length) return;
-    for (const tx of transactions) sentOnSocket.add(tx.clientTransactionId);
-    firstSentOnSocket = { own: [...firstSentOnSocket.own, ...firstSent.own], others: [...firstSentOnSocket.others, ...firstSent.others] };
-    ws.send(JSON.stringify({ type: "transactions", transactions } satisfies ClientMessage));
+    return live.deliver();
   }
 
   function onServerPacket(received: SyncPacket) {
@@ -868,9 +1083,7 @@ function createDriver(host: DriverHost): Driver {
     const packet = withKnownActions(received);
     view.receive(packet);
     channel?.postMessage({ t: "packet", packet } satisfies TabMessage);
-    const settled = [...(packet.confirmed ?? []), ...(packet.rejected ?? []).map((r) => r.clientTransactionId)];
-    if (settled.length && storage) void storage.outboxDelete(settled).catch(report);
-    void journal().catch(report);
+    outbox.settle(packet, report);
   }
 
   /** The replica wants changes of more addresses, or replays of what they received behind the stream. */
@@ -886,14 +1099,8 @@ function createDriver(host: DriverHost): Driver {
   /** Leader: tells the stream about new interest (the next pull or the open socket; a new socket sends it all again). */
   function addInterest(add: readonly string[], asked: readonly Replay[]) {
     for (const replay of asked) replays.set(replay.id, replay);
-    if (!realtime) {
-      if (asked.length) void sync().catch(report);
-      return;
-    }
-    const ws = liveSocket;
-    if (!ws) return;
-    if (add.length) ws.send(JSON.stringify({ type: "interest", add } satisfies ClientMessage));
-    for (const replay of asked) ws.send(JSON.stringify({ type: "interest", add: [], replay } satisfies ClientMessage));
+    if (realtime) live.interest(add, asked);
+    else if (asked.length) void sync().catch(report);
   }
 
   /** A replay's answer: this tab's applies here, another tab's goes to it. */
@@ -913,22 +1120,8 @@ function createDriver(host: DriverHost): Driver {
   function withKnownActions<T extends { readonly actions: readonly { readonly type: string }[] | null }>(answer: T): T {
     const known = answer.actions?.filter(isKnownAction);
     if (!known || known.length === answer.actions!.length) return answer;
-    void revalidateAll().catch(report);
+    void recover("revalidate").catch(report);
     return { ...answer, actions: known };
-  }
-
-  /**
-   * The server can't catch this client up from its position (pruned past it): reads everything held again, then
-   * followers take this tab's state.
-   */
-  function revalidateAll(): Promise<void> {
-    revalidating ??= view
-      .revalidateAll()
-      .then(() => announce(null))
-      .finally(() => {
-        revalidating = null;
-      });
-    return revalidating;
   }
 
   /** A full bootstrap, or a refetch of `models`. A lazy client gets only the session's meta (tokens, plan, sync id, viewer). */
@@ -937,10 +1130,10 @@ function createDriver(host: DriverHost): Driver {
     setStatus("bootstrapping");
     let syncId: string | null = null;
     let ended = false;
-    for await (const message of await http.bootstrap({ models, load, signal: requests.signal })) {
+    for await (const message of await http.bootstrap({ models, load, signal })) {
       ensureOpen();
       if (message.type === "meta") {
-        await verifiedSession(sessionOf(message), false);
+        await session.verify(message, false);
         if (models) continue;
         syncId = message.syncId;
         view.setAccess({ tokens: message.tokens ?? [], planHash: message.planHash, plan: message.plan });
@@ -956,38 +1149,30 @@ function createDriver(host: DriverHost): Driver {
   }
 
   /**
-   * The server can't catch this client up (it pruned its log past our position, or was restored from a backup):
-   * loads afresh, dropping rows the server no longer sends, keeping unsent changes.
+   * A pruned log calls for revalidating held rows; a reset replaces server state, keeping unsent changes.
+   * Join an existing recovery of the same kind. Followers take the leader's result.
    */
-  function startOver(): Promise<void> {
-    starting ??= view
-      .replaceServerState(() => bootstrap(), (meta) => !view.replica.isLazy(meta))
+  function recover(reason: "reset" | "revalidate"): Promise<void> {
+    const active = recovering[reason];
+    if (active) return active;
+    const work = reason === "reset" ? view.replaceServerState(() => bootstrap(), (meta) => !view.replica.isLazy(meta)) : view.revalidateAll();
+    recovering[reason] = work
       .then(() => announce(null))
       .finally(() => {
-        starting = null;
+        delete recovering[reason];
       });
-    return starting;
+    return recovering[reason];
   }
 
-  /** A first load, or a load after the viewer changed (followers were told to `reset` and wait for it). */
-  async function freshLoad() {
-    const models = staleModels;
-    await bootstrap();
-    await refetched(models);
-    announce(null);
-  }
-
-  async function refetchStale() {
-    const models = staleModels;
+  /** A first load, a load after the viewer changed, or a refetch of stale models. */
+  async function freshLoad(models?: readonly string[]) {
+    const stale = staleModels;
     await bootstrap(models);
-    await refetched(models);
+    if (stale.length) {
+      staleModels = staleModels.filter((model) => !stale.includes(model));
+      await storage?.refetched(stale);
+    }
     announce(null);
-  }
-
-  async function refetched(models: readonly string[]) {
-    if (!models.length) return;
-    staleModels = staleModels.filter((model) => !models.includes(model));
-    await storage?.refetched(models);
   }
 
   /** Leader: posts its server state (eager models) to followers, which replace theirs with it. */
@@ -1045,9 +1230,8 @@ function createDriver(host: DriverHost): Driver {
 
   async function pullOnce() {
     if (view.replica.syncId === null) return freshLoad();
-    if (staleModels.length) await refetchStale();
-    const { transactions, firstSent } = await outgoing();
-    const own = view.clientId;
+    if (staleModels.length) await freshLoad(staleModels);
+    const { transactions, firstSent } = await outbox.outgoing();
     const interest = pullInterest();
     let ended = false;
     try {
@@ -1057,29 +1241,25 @@ function createDriver(host: DriverHost): Driver {
         knownTokens: [...view.replica.tokens],
         ...interest.fields,
         ...(replays.size ? { replays: [...replays.values()] } : {}),
-        clientIds: [...new Set(transactions.map((tx) => tx.clientId).filter((id) => id !== own))],
+        clientIds: otherClients(transactions, view.clientId),
         pending: transactions.map((tx) => tx.clientTransactionId),
         transactions,
-      }, requests.signal)) {
+      }, signal)) {
         ensureOpen();
         if (message.type === "interestUnknown") {
           sentInterest = null;
           return pullOnce();
         }
         sentInterest = interest.sent;
-        if (message.type === "meta") await verifiedSession(sessionOf(message), true);
+        if (message.type === "meta") await session.verify(message, true);
         else if (message.type === "actions") onServerPacket({ syncId: null, actions: message.actions });
         else if (message.type === "replay") onReplay(message);
         else if (message.type === "end") {
           ended = true;
           onServerPacket({ syncId: message.syncId ?? null, actions: [], confirmed: message.confirmed ?? [], rejected: message.rejected ?? [] });
-        } else if (message.type === "revalidate") {
-          await unsend(firstSent);
-          await revalidateAll();
-          return pullOnce();
-        } else if (message.type === "reset") {
-          await unsend(firstSent);
-          await startOver();
+        } else if (message.type === "revalidate" || message.type === "reset") {
+          await outbox.unsend(firstSent);
+          await recover(message.type);
           // The outbox stays: send it now, so its confirmations come from the new position.
           return pullOnce();
         }
@@ -1097,7 +1277,7 @@ function createDriver(host: DriverHost): Driver {
    */
   function sync(): Promise<void> {
     start();
-    if (closed) return Promise.resolve();
+    if (signal.aborted) return Promise.resolve();
     if (role === "follower" && channel) {
       const id = randomId();
       const done = new Promise<void>((resolve) => followerSyncs.set(id, resolve));
@@ -1116,56 +1296,32 @@ function createDriver(host: DriverHost): Driver {
   }
 
   function runPull(): Promise<void> {
-    if (closed) return Promise.resolve();
-    const number = ++pullsStarted;
+    if (signal.aborted) return Promise.resolve();
+    // Only callers already waiting when this pull starts can be satisfied by its answer.
+    const waiting = [...syncWaiters];
     pulling = (async () => {
-      if (await liveBarrier()) return;
+      if (await live.barrier()) return;
       try {
         await pullOnce();
         stopped = false;
+        clearRetry();
         retryAttempt = 0;
-        if (retryTimer) clearTimeout(retryTimer);
-        retryTimer = null;
         if (!realtime || status !== "online") setStatus("online");
         ready.resolve();
       } catch (error) {
         // Closed meanwhile (`$close()`, `$clear()`): the pull was cancelled, which callers of `sync()` don't wait for.
-        if (closed) return;
+        if (signal.aborted) return;
         failed(error);
         throw error;
       }
     })()
       .then(() => {
-        for (const waiter of syncWaiters) {
-          if (waiter.after >= number) continue;
-          syncWaiters.delete(waiter);
-          waiter.resolve();
-        }
+        for (const resolve of waiting) if (syncWaiters.delete(resolve)) resolve();
       })
       .finally(() => {
         pulling = null;
       });
     return pulling;
-  }
-
-  /**
-   * Live: sends this tab's unsent transactions, then `{ t: "sync" }`; the server answers `synced` once everything
-   * committed before it is delivered on this socket. False without an open socket, or when it closes first.
-   */
-  async function liveBarrier(): Promise<boolean> {
-    const ws = liveSocket;
-    if (!ws) return false;
-    await deliver();
-    if (liveSocket !== ws) return false;
-    const id = randomId();
-    const answered = new Promise<boolean>((resolve) => barriers.set(id, resolve));
-    ws.send(JSON.stringify({ type: "sync", id } satisfies ClientMessage));
-    return answered;
-  }
-
-  function endBarriers() {
-    for (const resolve of barriers.values()) resolve(false);
-    barriers.clear();
   }
 
   function backoff(attempt: number): number {
@@ -1176,12 +1332,12 @@ function createDriver(host: DriverHost): Driver {
 
   /** A request failed: an outdated client or a refused session stops; anything else retries with backoff. */
   function failed(error: unknown) {
-    if (closed) return;
+    if (signal.aborted) return;
     if (error instanceof SchemaOutdatedError) {
       setStatus("outdated");
       return stop(error);
     }
-    if (!(realtime && socket)) setStatus("offline");
+    if (!live.socket) setStatus("offline");
     if ((error instanceof SyncRequestError && error.unauthorized) || error instanceof ConfigurationError) return stop(error);
     scheduleRetry();
   }
@@ -1190,12 +1346,21 @@ function createDriver(host: DriverHost): Driver {
   function stop(error: Error) {
     stopped = true;
     ready.reject(error);
-    for (const waiter of syncWaiters) waiter.resolve();
+    finishWaiters();
+  }
+
+  function finishWaiters() {
+    for (const resolve of syncWaiters) resolve();
     syncWaiters.clear();
   }
 
+  function clearRetry() {
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+
   function scheduleRetry() {
-    if (closed || offline || retryTimer) return;
+    if (signal.aborted || offline || retryTimer) return;
     retryTimer = setTimeout(() => {
       retryTimer = null;
       void resume().catch(report);
@@ -1209,14 +1374,17 @@ function createDriver(host: DriverHost): Driver {
   /** Realtime: a first visit needs the viewer's rows before the socket can resume from a sync id. */
   function connect(): Promise<void> {
     if (connecting) return connecting;
-    if (socket || closed || offline || role !== "leader") return Promise.resolve();
+    if (live.socket || signal.aborted || offline || role !== "leader") return Promise.resolve();
     connecting = (async () => {
       try {
-        if (starting) await starting;
-        if (revalidating) await revalidating;
+        if (recovering.reset) await recovering.reset;
+        if (recovering.revalidate) await recovering.revalidate;
         if (view.replica.syncId === null) await freshLoad();
-        else if (staleModels.length) await refetchStale();
-        await open();
+        else if (staleModels.length) await freshLoad(staleModels);
+        if (signal.aborted || offline || role !== "leader") return;
+        setStatus("connecting");
+        if (schemaRegistration) await schemaRegistration;
+        await live.open();
       } catch (error) {
         failed(error);
         throw error;
@@ -1252,187 +1420,54 @@ function createDriver(host: DriverHost): Driver {
     }
   }
 
-  /** A registration of this client's schema after the socket answered `SchemaUnknown`: the next socket waits for it. */
-  let schemaRegistration: Promise<void> | null = null;
-
-  async function open() {
-    if (closed || offline || role !== "leader") return;
-    setStatus("connecting");
-    if (schemaRegistration) await schemaRegistration;
-    const WS = options.WebSocket ?? globalThis.WebSocket;
-    const url = await http.liveUrl();
-    if (closed) return;
-    const ws = new WS(url);
-    socket = ws;
-    let renewTimer: ReturnType<typeof setTimeout> | null = null;
-    // The server closes a token socket when its token expires: send a new one a little before.
-    const scheduleRenewal = () => {
-      const expiresAt = http.liveTokenExpiresAt;
-      if (expiresAt === null) return;
-      const remaining = expiresAt - Date.now();
-      renewTimer = setTimeout(
-        () => {
-          if (socket !== ws) return;
-          http.renewLiveToken().then((token) => {
-            if (socket !== ws || ws.readyState !== 1) return;
-            ws.send(JSON.stringify({ type: "token", token } satisfies ClientMessage));
-            scheduleRenewal();
-          }, report);
-        },
-        Math.max(0, remaining - Math.min(30_000, remaining / 5)),
-      );
-    };
-    ws.onopen = () => {
-      scheduleRenewal();
-      attempt = 0;
-      retryAttempt = 0;
-      sentOnSocket.clear();
-      firstSentOnSocket = { own: [], others: [] };
-      void outgoing().then(({ transactions, firstSent }) => {
-        if (closed) return;
-        if (socket !== ws) return unsend(firstSent);
-        firstSentOnSocket = firstSent;
-        const own = view.clientId;
-        const clientIds = [...new Set(transactions.map((tx) => tx.clientId).filter((id) => id !== own))];
-        const { replica } = view;
-        const interest = scoped ? replica.interest() : undefined;
-        ws.send(
-          JSON.stringify({
-            type: "hello",
-            protocol: PROTOCOL_VERSION,
-            schema: http.schemaId,
-            clientId: own,
-            planHash: http.planHash(),
-            sinceSyncId: replica.syncId,
-            knownTokens: [...replica.tokens],
-            clientIds,
-            ...(load === "schema" ? {} : { load }),
-            ...(interest ? { interest } : {}),
-          } satisfies ClientMessage),
-        );
-        if (transactions.length) {
-          for (const tx of transactions) sentOnSocket.add(tx.clientTransactionId);
-          ws.send(JSON.stringify({ type: "transactions", transactions } satisfies ClientMessage));
-        }
-        for (const replay of replays.values()) ws.send(JSON.stringify({ type: "interest", add: [], replay } satisfies ClientMessage));
-        liveSocket = ws;
-        stopped = false;
-        setStatus("online");
-        ready.resolve();
-        // An `$action` whose sync failed is still waiting for one.
-        if (syncWaiters.size) void sync().catch(report);
-      }, report);
-    };
-    /** The `error` the server sent before closing: the close code decides, the error adds its detail. */
-    let lastError: ErrorMessage | null = null;
-    ws.onmessage = (event) => {
-      if (closed) return;
-      const message = JSON.parse(String(event.data)) as ServerMessage;
-      if (!SERVER_MESSAGES.has(message.type) || (message.type === "error" && !isErrorCode(message.code))) {
-        failed(protocolMismatch());
-        ws.close();
-        return;
-      }
-      if (message.type === "packet") onServerPacket(message.packet);
-      else if (message.type === "replay") onReplay(message);
-      else if (message.type === "revalidate") {
-        // The server closes the socket; the reconnect waits for the revalidation and resumes from its answer.
-        void unsend(firstSentOnSocket)
-          .then(() => revalidateAll())
-          .catch(report);
-      } else if (message.type === "reset") {
-        // The server closes the socket, applying nothing it sent; the reconnect resumes from where the fresh load ends.
-        void unsend(firstSentOnSocket)
-          .then(() => startOver())
-          .catch(report);
-      } else if (message.type === "synced") {
-        if (message.syncId !== null) onServerPacket({ syncId: message.syncId, actions: [] });
-        barriers.get(message.id)?.(true);
-        barriers.delete(message.id);
-      } else if (message.type === "hello" || message.type === "session") {
-        if (message.type === "hello") {
-          http.limits = message.limits;
-          http.versionChanged(message.compatibility, message.schema);
-          if (message.compatibility === "reloadRequired") {
-            failed(new SchemaOutdatedError(message.schema, http.schemaId));
-            ws.close();
-            return;
-          }
-        }
-        void verifiedSession(sessionOf(message), true).catch((error) => {
-          // Another viewer than the stored data's: start over (the socket resumes from scratch).
-          if (error instanceof ViewerChanged) ws.close();
-          else report(error);
+  function disconnected(code: number | undefined, lastError: ErrorMessage | null) {
+    if (signal.aborted || stopped || status === "outdated") return;
+    // 4205 (after `revalidate` or `reset`) and 4300 (session changed) reconnect like any other close.
+    if (code === CLOSE_CODES.protocolMismatch || code === CLOSE_CODES.notAllowed) {
+      const error = code === CLOSE_CODES.protocolMismatch ? protocolMismatch() : new NotAllowedError(lastError?.permission ?? "load", lastError?.message ?? "not allowed");
+      failed(error);
+      return report(error);
+    }
+    if (code === CLOSE_CODES.schemaUnknown) {
+      // The next socket opens once the server has this client's manifest.
+      schemaRegistration = http
+        .registerSchema()
+        .catch(report)
+        .finally(() => {
+          schemaRegistration = null;
         });
-      } else if (message.code !== "SchemaUnknown") {
-        lastError = message;
-      }
-    };
-    ws.onclose = (event: { readonly code?: number }) => {
-      if (renewTimer) clearTimeout(renewTimer);
-      if (socket === ws) socket = null;
-      if (liveSocket === ws) {
-        liveSocket = null;
-        endBarriers();
-      }
-      if (closed || stopped || status === "outdated") return;
-      // The close code decides; 4205 (after `revalidate` or `reset`) and 4300 (session changed) reconnect like any other close.
-      if (event.code === CLOSE_CODES.protocolMismatch) {
-        const error = protocolMismatch();
-        failed(error);
-        return report(error);
-      }
-      if (event.code === CLOSE_CODES.notAllowed) {
-        const error = new NotAllowedError(lastError?.permission ?? "load", lastError?.message ?? "not allowed");
-        failed(error);
-        return report(error);
-      }
-      if (event.code === CLOSE_CODES.schemaUnknown) {
-        // The next socket opens once the server has this client's manifest.
-        schemaRegistration = http
-          .registerSchema()
-          .catch(report)
-          .finally(() => {
-            schemaRegistration = null;
-          });
-      }
-      if (event.code === CLOSE_CODES.unauthorized) {
-        // The server ended the session: the reconnect asks for a new token.
-        http.forgetLiveToken();
-        report(new Error(`Unauthorized: ${lastError?.message ?? "the session ended"}`));
-      }
-      setStatus("offline");
-      if (offline) return;
-      reconnectTimer = setTimeout(() => void connect().catch(report), backoff(attempt++));
-    };
-    ws.onerror = () => {};
+    }
+    if (code === CLOSE_CODES.unauthorized) {
+      // The server ended the session: the reconnect asks for a new token.
+      http.forgetLiveToken();
+      report(new Error(`Unauthorized: ${lastError?.message ?? "the session ended"}`));
+    }
+    setStatus("offline");
+    if (offline) return;
+    reconnectTimer = setTimeout(() => void connect().catch(report), backoff(reconnectAttempt++));
   }
 
-  let loadedFromStorage = false;
-  let followerRetryTimer: ReturnType<typeof setTimeout> | null = null;
-
-  /** Loads local data (offline-first), or bootstraps from the network when there is none. */
-  async function loadData() {
+  /** True when this tab restored a usable snapshot from storage. */
+  async function loadData(): Promise<boolean> {
     setStatus("loading");
     const state = (await storage?.load()) ?? null;
     ensureOpen();
     if (state && state.syncId !== null) {
-      loadedFromStorage = true;
-      storedSession = state.session;
-      if (state.session !== undefined) view.setSession(state.session);
-      view.restore({ rows: state.rows, tokens: state.tokens, plan: state.plan, syncId: state.syncId, outbox: state.outbox });
-      for (const tx of state.outbox) journaled.set(tx.clientTransactionId, tx.baseSyncId);
-      if (lazy) await storage!.refetched(state.staleModels);
+      session.restore(state.session);
+      view.restore(state);
+      outbox.remember(state.outbox);
+      if (load === "lazy") await storage!.refetched(state.staleModels);
       else staleModels = state.staleModels;
       ready.resolve();
-      return;
+      return true;
     }
     if (state) {
       view.restore({ rows: {}, tokens: [], plan: null, syncId: null, outbox: state.outbox });
-      for (const tx of state.outbox) journaled.set(tx.clientTransactionId, tx.baseSyncId);
+      outbox.remember(state.outbox);
     }
     // A tab that ends up a follower has no network of its own: it bootstraps here. A leader retries on failure.
     if (multiTab) await followerBootstrap(0);
+    return false;
   }
 
   /**
@@ -1441,7 +1476,7 @@ function createDriver(host: DriverHost): Driver {
    * with backoff while this tab is a follower; a tab that becomes the leader loads through its own sync instead.
    */
   async function followerBootstrap(attempt: number): Promise<void> {
-    if (closed || role !== "follower" || view.replica.syncId !== null) return;
+    if (signal.aborted || role !== "follower" || view.replica.syncId !== null) return;
     const before = status;
     try {
       await bootstrap();
@@ -1451,7 +1486,7 @@ function createDriver(host: DriverHost): Driver {
     } catch (error) {
       if (error instanceof SchemaOutdatedError) throw error;
       report(error);
-      if (closed || role !== "follower") return;
+      if (signal.aborted || role !== "follower") return;
       followerRetryTimer = setTimeout(() => {
         followerRetryTimer = null;
         void followerBootstrap(attempt + 1).catch((failure: Error) => {
@@ -1463,20 +1498,20 @@ function createDriver(host: DriverHost): Driver {
   }
 
   async function startNetwork() {
-    networkStarted = true;
+    phase = "network";
     installTriggers();
     if (realtime) await connect().catch(report);
     else if (options.syncOnLoad !== false || view.replica.syncId === null) await sync().catch(report);
     else ready.resolve();
   }
 
-  async function becomeLeader() {
+  async function becomeLeader(restored: boolean) {
     role = "leader";
     if (followerRetryTimer) clearTimeout(followerRetryTimer);
     followerRetryTimer = null;
     // Storage failing (deleted under this tab, full, hung) mustn't keep the tab off the network: it syncs without it.
-    await persistAsLeader().catch(report);
-    if (closed) return;
+    await persistAsLeader(restored).catch(report);
+    if (signal.aborted) return;
     await startNetwork();
     channel?.postMessage({ t: "leader" } satisfies TabMessage);
     // What this tab asked as a follower: no other leader will answer it now.
@@ -1491,42 +1526,38 @@ function createDriver(host: DriverHost): Driver {
     }
   }
 
-  async function persistAsLeader() {
-    if (storage) {
-      if (!loadedFromStorage || multiTab) await storage.writeAll(view.snapshot(), { syncId: view.replica.syncId, tokens: [...view.replica.tokens], plan: view.replica.plan });
-      const session = view.session;
-      if (session !== undefined && !(storedSession && sameSession(storedSession, session))) {
-        storedSession = session;
-        await storage.setSession(session);
-      }
-      ensureOpen();
-      cleanups.push(view.onPersist((delta) => void storage.write(delta).catch(report)));
-    }
+  async function persistAsLeader(restored: boolean) {
+    if (!storage) return;
+    if (!restored || multiTab) await storage.writeAll(view.snapshot(), { syncId: view.replica.syncId, tokens: [...view.replica.tokens], plan: view.replica.plan });
+    const saving = session.persist(view.session);
+    if (saving) await saving;
+    ensureOpen();
+    cleanups.push(view.onPersist((delta) => void storage.write(delta).catch(report)));
   }
 
-  cleanups.push(view.onOutboxChange(() => void journal().catch(report)));
+  cleanups.push(view.onOutboxChange(() => void outbox.journal().catch(report)));
 
-  async function startMultiTab() {
-    const { BroadcastChannel: BC, locks } = multiTab!;
-    if (!locks || !BC) {
+  async function startTabs() {
+    if (!multiTab?.locks || !multiTab.BroadcastChannel) {
       // No Web Locks or BroadcastChannel (old browsers, tests): run as a single tab.
       role = "leader";
-      return startSingle();
+      const restored = await loadData();
+      return becomeLeader(restored);
     }
+    const { BroadcastChannel: BC, locks, name: tabName } = multiTab;
     channel = new BC(tabName);
-    const buffered: SyncPacket[] = [];
-    let loaded = false;
+    let buffered: SyncPacket[] | null = [];
     channel.onmessage = (event: MessageEvent<TabMessage>) => {
       const message = event.data;
       if (message.t === "packet" && role === "follower") {
-        if (loaded) view.receive(message.packet);
-        else buffered.push(message.packet);
+        if (buffered) buffered.push(message.packet);
+        else view.receive(message.packet);
       } else if (message.t === "reset" && role === "follower") {
         // The leader loads the new viewer's data and announces it.
         view.clear();
-        journaled.clear();
+        outbox.clear();
       } else if (message.t === "snapshot" && role === "follower") {
-        if (loaded && (message.tab === null || message.tab === tabId)) adopt(message.state);
+        if (!buffered && (message.tab === null || message.tab === tabId)) adopt(message.state);
       } else if (message.t === "resync" && role === "leader") announce(message.tab);
       else if (message.t === "clear") host.clearedElsewhere();
       else if (message.t === "outbox" && role === "leader") void deliver().catch(report);
@@ -1542,41 +1573,36 @@ function createDriver(host: DriverHost): Driver {
       } else if (message.t === "leader" && role === "follower") {
         for (const id of followerSyncs.keys()) channel?.postMessage({ t: "sync", id } satisfies TabMessage);
       } else if (message.t === "status" && role === "follower") {
-        status = message.status;
-        host.setStatus(message.status);
+        setStatus(message.status);
         if (message.status === "online") ready.resolve();
       }
     };
-    await loadData();
-    loaded = true;
-    for (const packet of buffered.splice(0)) view.receive(packet);
+    const restored = await loadData();
+    const packets = buffered;
+    buffered = null;
+    for (const packet of packets) view.receive(packet);
     // Storage can lag the leader: a packet it posted before this tab listened may not be written yet.
     channel?.postMessage({ t: "resync", tab: tabId } satisfies TabMessage);
     void locks.request(tabName, async () => {
-      if (closed) return;
-      await becomeLeader();
-      await closedSignal.promise;
+      if (signal.aborted) return;
+      await becomeLeader(restored);
+      await storageClosed.promise;
     });
   }
 
-  async function startSingle() {
-    await loadData();
-    await becomeLeader();
-  }
-
   function start() {
-    if (started) return;
-    started = true;
+    if (phase !== "idle") return;
+    phase = "started";
     // Nothing is read or written before a sign-out in progress has cleared storage.
     host.cleared
       .then(() => {
-        if (closed) return;
+        if (signal.aborted) return;
         // Transactions made before the start are sent once the client is running.
         if (view.unconfirmed().length) onLocalTxs();
-        return multiTab ? startMultiTab() : startSingle();
+        return startTabs();
       })
       .catch((error: Error) => {
-        if (closed) return;
+        if (signal.aborted) return;
         report(error);
         ready.reject(error);
       });
@@ -1584,23 +1610,17 @@ function createDriver(host: DriverHost): Driver {
 
   return {
     start,
-    get started() {
-      return started;
-    },
     ready() {
       start();
       return ready.promise;
-    },
-    get status() {
-      return status;
     },
     get role() {
       return role;
     },
     sync,
     afterSync() {
-      if (closed || stopped) return Promise.resolve();
-      return new Promise<void>((resolve) => syncWaiters.add({ after: pullsStarted, resolve }));
+      if (signal.aborted || stopped) return Promise.resolve();
+      return new Promise<void>((resolve) => syncWaiters.add(resolve));
     },
     onLocalTxs,
     interest: onInterest,
@@ -1609,38 +1629,34 @@ function createDriver(host: DriverHost): Driver {
       offline = false;
       retryAttempt = 0;
       if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (retryTimer) clearTimeout(retryTimer);
-      retryTimer = null;
-      if (socket) socket.close();
-      else if (networkStarted) void resume().catch(report);
+      clearRetry();
+      if (live.socket) live.socket.close();
+      else if (phase === "network") void resume().catch(report);
     },
     goOffline() {
       offline = true;
-      if (retryTimer) clearTimeout(retryTimer);
-      retryTimer = null;
-      socket?.close();
+      clearRetry();
+      live.socket?.close();
     },
     async close({ discard = false } = {}) {
-      closed = true;
       requests.abort();
       // Nothing more loads here: `$ready()` waits for the driver that replaces this one, if any.
       ready.resolve();
       for (const cleanup of cleanups.splice(0)) cleanup();
       if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (retryTimer) clearTimeout(retryTimer);
+      clearRetry();
       if (followerRetryTimer) clearTimeout(followerRetryTimer);
-      socket?.close();
+      live.socket?.close();
       setStatus("closed");
       channel?.close();
       channel = null;
       for (const resolve of followerSyncs.values()) resolve();
       followerSyncs.clear();
-      endBarriers();
-      for (const waiter of syncWaiters) waiter.resolve();
-      syncWaiters.clear();
-      if (started && !discard) await journal().catch(() => {});
+      live.cancelBarriers();
+      finishWaiters();
+      if (phase !== "idle" && !discard) await outbox.journal().catch(() => {});
       await storage?.close().catch(() => {});
-      closedSignal.resolve();
+      storageClosed.resolve();
     },
   };
 }
