@@ -7,6 +7,7 @@ import { Guide } from "../components/marketing/Guide";
 import styles from "../components/marketing/Landing.module.css";
 import { Replica } from "../components/marketing/Replica";
 import { GITHUB_URL, SITE_DESCRIPTION } from "../components/site";
+import { ThemeToggle } from "../components/ThemeToggle";
 
 export const metadata: Metadata = {
   title: { absolute: "clientdb — Postgres sync for TypeScript apps" },
@@ -14,7 +15,12 @@ export const metadata: Metadata = {
   alternates: { canonical: "/" },
 };
 
-export const viewport: Viewport = { themeColor: "#fafbf9" };
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#fafbf9" },
+    { media: "(prefers-color-scheme: dark)", color: "#0c0f15" },
+  ],
+};
 
 function Wordmark() {
   return (
@@ -38,6 +44,7 @@ export default function Home() {
             <a href="#how-it-works">How it works</a>
             <a href="/docs">Docs</a>
             <a href={GITHUB_URL} aria-label="GitHub"><GitHubIcon /><span>GitHub</span></a>
+            <ThemeToggle />
           </nav>
         </header>
         <main id="main">

@@ -1,6 +1,5 @@
 .guide {
   --space: clamp(72px, 7vw, 100px);
-  --tint: #edf1ff;
   margin-top: var(--space);
 }
 .guide section {
@@ -29,7 +28,7 @@
 .guide .example {
   border-color: var(--rule);
   border-radius: 10px;
-  background: #fff;
+  background: var(--surface);
 }
 .guide .example > div:first-child {
   padding-inline: 20px 10px;
@@ -105,7 +104,7 @@
   cursor: pointer;
 }
 .preview label:hover { background: var(--tint); }
-.preview label:has(:checked) { background: var(--accent); color: #fff; }
+.preview label:has(:checked) { background: var(--accent); color: var(--on-accent); }
 .preview label:has(:focus-visible), .client input:focus-visible + svg {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -129,7 +128,7 @@
 
 .live { min-width: 0; }
 .client {
-  background: white;
+  background: var(--surface);
   border: 1px solid var(--rule);
   border-radius: 10px;
   overflow: hidden;
@@ -155,7 +154,7 @@
   font-weight: 560;
   border-radius: 6px;
 }
-.live button:disabled { cursor: default; color: #727981; }
+.live button:disabled { cursor: default; color: var(--muted); }
 .live button:enabled:hover { background: var(--tint); }
 .toolbar svg { width: 18px; }
 .client label {
@@ -165,16 +164,16 @@
 }
 .client label:first-of-type { margin-top: 10px; }
 .client label:last-of-type { margin-bottom: 10px; }
-.client label:hover { background: #f6f8fc; }
+.client label:hover { background: var(--hover); }
 .client label svg {
   width: 20px;
   height: 20px;
   border-radius: 5px;
-  border: 1px solid #9da2ad;
+  border: 1px solid var(--control);
   color: transparent;
   stroke-width: 3;
 }
-.client :checked + svg { background: var(--accent); border-color: var(--accent); color: white; }
+.client :checked + svg { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .client :checked ~ span { color: var(--body); text-decoration: line-through; }
 .counts {
   display: grid;

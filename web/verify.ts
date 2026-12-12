@@ -6,6 +6,50 @@ import { examples, snippets } from "./components/marketing/snippets";
 const url = process.argv[2] ?? "http://localhost:3000";
 const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL });
 
+async function verifyPalette(page: Page, scheme: "light" | "dark") {
+  const dark = scheme === "dark";
+  const paper = dark ? "rgb(12, 15, 21)" : "rgb(250, 251, 249)";
+  const surface = dark ? "rgb(19, 24, 33)" : "rgb(255, 255, 255)";
+  const accent = dark ? "rgb(128, 159, 255)" : "rgb(23, 61, 241)";
+  assert.equal(await page.locator("header").evaluate((el) => getComputedStyle(el.parentElement!.parentElement!).backgroundColor), paper);
+  const diagrams = page.locator("main svg[viewBox]:has(text)");
+  assert.deepEqual(await diagrams.evaluateAll((items) => items.map((el) => getComputedStyle(el).color)), Array(4).fill(accent));
+  const frames = page.locator("[data-slot=code-frame]");
+  assert.deepEqual(await frames.evaluateAll((items) => items.map((el) => getComputedStyle(el).backgroundColor)), Array(4).fill(surface));
+  const code = page.locator("pre.shiki");
+  assert.equal(await code.count(), 5);
+  assert.ok(await code.evaluateAll((blocks, scheme) => blocks.every((block) => {
+    const tokens = block.querySelectorAll("span[style]");
+    return tokens.length > 0 && Array.from(tokens).every((token) => {
+      const style = getComputedStyle(token);
+      const expected = style.getPropertyValue(`--shiki-${scheme}`).trim();
+      const rgb = expected.match(/[\da-f]{2}/gi)?.map((hex) => parseInt(hex, 16));
+      return rgb && style.color === `rgb(${rgb.join(", ")})`;
+    });
+  }), scheme));
+}
+
+async function verifyThemeControl(page: Page) {
+  const theme = page.getByRole("button", { name: "Toggle dark mode" });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.getByRole("button", { name: "Toggle dark mode", pressed: false }).waitFor();
+  await verifyPalette(page, "light");
+  await theme.press("Enter");
+  await page.getByRole("button", { name: "Toggle dark mode", pressed: true }).waitFor();
+  await verifyPalette(page, "dark");
+  await page.reload({ waitUntil: "networkidle" });
+  await verifyPalette(page, "dark");
+  await page.getByRole("link", { name: "Read the docs" }).click();
+  await page.waitForURL(`${url}/docs`);
+  assert.equal(await page.locator("html").getAttribute("data-scheme"), "dark");
+  await theme.click();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto(url, { waitUntil: "networkidle" });
+  await verifyPalette(page, "light");
+  await theme.click();
+  await verifyPalette(page, "dark");
+}
+
 async function verifyApi(page: Page) {
   const tabs = page.getByRole("tab");
   const panel = page.getByRole("tabpanel");
@@ -95,13 +139,22 @@ try {
   });
   const errors: Error[] = [];
   page.on("pageerror", (error) => errors.push(error));
-  for (const width of [320, 390, 768, 820, 1080, 1440]) {
-    await page.setViewportSize({ width, height: 844 });
-    await page.goto(url, { waitUntil: "networkidle" });
-    await verifyApi(page);
-    await verifyGuide(page);
-    console.log(`${width}px: layout, snippets, links, copy, keyboard, roles, live queries, reconnect and undo passed`);
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(new Error(message.text()));
+  });
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    for (const width of [320, 390, 768, 820, 1080, 1440]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto(url, { waitUntil: "networkidle" });
+      assert.equal(await page.locator("html").getAttribute("data-scheme"), colorScheme);
+      await verifyPalette(page, colorScheme);
+      await verifyApi(page);
+      await verifyGuide(page);
+      console.log(`${colorScheme} ${width}px: palette, layout, snippets, links, copy, keyboard, roles, live queries, reconnect and undo passed`);
+    }
   }
+  await verifyThemeControl(page);
 
   for (const path of await page.locator('a[href^="/"]').evaluateAll((links) => links.map((link) => link.getAttribute("href")))) {
     assert.ok((await page.request.get(`${url}${path}`)).ok(), `Broken link: ${path}`);
@@ -110,13 +163,14 @@ try {
   await page.getByRole("heading", { level: 1, name: /Quick start/ }).waitFor();
   assert.deepEqual(errors, []);
 
-  const staticPage = await browser.newPage({ javaScriptEnabled: false });
+  const staticPage = await browser.newPage({ javaScriptEnabled: false, colorScheme: "dark" });
   await staticPage.goto(url);
+  await verifyPalette(staticPage, "dark");
   assert.equal(await staticPage.locator("pre").first().textContent(), snippets[0].code);
   assert.deepEqual(await staticPage.locator("[data-slot=code-frame] pre").allTextContents(), Object.values(examples));
   assert.equal(await staticPage.getByRole("link", { name: "Read the docs" }).getAttribute("href"), "/docs");
   assert.equal(await staticPage.locator("button").first().isVisible(), false);
-  console.log("All local links, quick start and script-free fallback passed");
+  console.log("System changes, stored choice, docs toggle, local links, quick start and script-free dark fallback passed");
 } finally {
   await browser.close();
 }

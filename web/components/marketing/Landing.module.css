@@ -1,17 +1,34 @@
 .page {
-  --ink: #14171a;
-  --body: #4c5158;
-  --accent: #173df1;
-  --paper: #fafbf9;
-  --rule: #d8dcd9;
+  color-scheme: light dark;
+  --ink: light-dark(#14171a, #f2f4f8);
+  --body: light-dark(#4c5158, #b6becb);
+  --accent: light-dark(#173df1, #809fff);
+  --accent-hover: light-dark(#0e2abb, #a2b9ff);
+  --on-accent: light-dark(#fff, #081127);
+  --paper: light-dark(#fafbf9, #0c0f15);
+  --surface: light-dark(#fff, #131821);
+  --rule: light-dark(#d8dcd9, #303847);
+  --tint: light-dark(#edf1ff, #182748);
+  --hover: light-dark(#f6f8fc, #1d2433);
+  --focus: light-dark(#6378ce, #89a6ff);
+  --muted: light-dark(#666e78, #929cac);
+  --control: light-dark(#858b96, #778499);
   --columns: minmax(0, 53fr) minmax(0, 47fr);
   --gutter: clamp(36px, 6vw, 92px);
   --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   background: var(--paper);
   color: var(--ink);
-  color-scheme: light;
   font: 450 1.125rem/1.55 "Instrument Sans Variable", sans-serif;
   letter-spacing: -.015em;
+}
+
+/* Keep scheme declarations next to light-dark(): the CSS compiler uses
+   them to provide fallbacks for browsers without native light-dark(). */
+:global([data-scheme="light"]) .page { color-scheme: light; }
+:global([data-scheme="dark"]) .page { color-scheme: dark; }
+@media (prefers-color-scheme: dark) {
+  :global(html:not([data-scheme])) .page :global(.shiki),
+  :global(html:not([data-scheme])) .page :global(.shiki) span { color: var(--shiki-dark); }
 }
 
 .wrap {
@@ -26,6 +43,9 @@
 }
 
 .page header { min-height: 84px; border-bottom: 1px solid var(--rule); }
+.page header button { width: 40px; height: 40px; color: var(--ink); margin-inline: -10px; }
+.page header button:hover { color: var(--accent); background: var(--tint); }
+.page header button svg { width: 19px; height: 19px; }
 .page nav { gap: 32px; }
 .page footer { min-height: 108px; border-top: 1px solid var(--rule); }
 
@@ -84,10 +104,10 @@
   padding: 0 22px;
   gap: 16px;
   border-radius: 7px;
-  color: white;
+  color: var(--on-accent);
   background: var(--accent);
 }
-.page .primary:hover { color: white; background: #0e2abb; }
+.page .primary:hover { color: var(--on-accent); background: var(--accent-hover); }
 
 .replica {
   width: 100%;
@@ -110,7 +130,7 @@
   width: var(--panel-width);
   border-radius: 10px;
   border: 1px solid var(--rule);
-  background: #fff;
+  background: var(--surface);
   z-index: -1;
 }
 .tabs {
@@ -139,8 +159,8 @@
   z-index: -1;
   inset: 9px -5px;
   border-radius: 5px;
-  border: 1px solid #6378ce;
-  background: #edf1ff;
+  border: 1px solid var(--focus);
+  background: var(--tint);
 }
 .tabs button:hover { color: var(--accent); }
 .tabs [data-state="active"] { color: var(--accent); border-color: currentColor; }
@@ -157,7 +177,7 @@
   transform: translate(-125%, -50%);
 }
 .copy button { width: 40px; height: 40px; color: var(--body); }
-.copy button:hover { color: var(--accent); background: #f3f5ff; }
+.copy button:hover { color: var(--accent); background: var(--tint); }
 .code { margin-top: var(--tab-height); align-self: start; min-width: 0; }
 .code pre {
   min-height: calc(8lh + 48px);
@@ -208,9 +228,9 @@
   .replica .labels { display: none; }
   .api { --panel-width: 100%; --tab-height: 48px; }
   .api::before { display: none; }
-  .tabs { border: 1px solid var(--rule); border-radius: 8px 8px 0 0; background: #fff; }
+  .tabs { border: 1px solid var(--rule); border-radius: 8px 8px 0 0; background: var(--surface); }
   .tabs button { font-size: .9375rem; }
-  .code { border: 1px solid var(--rule); border-top: none; border-radius: 0 0 8px 8px; background: #fff; }
+  .code { border: 1px solid var(--rule); border-top: none; border-radius: 0 0 8px 8px; background: var(--surface); }
   .code pre { padding-block: 18px; min-height: calc(8lh + 36px); }
   .description { padding-top: 24px; }
   .description p { margin-top: 12px; max-width: none; }
@@ -235,7 +255,11 @@
   .code pre { padding-inline: 12px; font-size: clamp(.75rem, 3.5vw, .875rem); }
 }
 
+@media (max-width: 359px) {
+  .page header [aria-label="GitHub"] { display: none; }
+}
+
 @media (scripting: none), print {
-  .tabs, .copy { display: none; }
+  .tabs, .copy, .page header button { display: none; }
   .code { margin-top: 0; border-top: 1px solid var(--rule); }
 }
