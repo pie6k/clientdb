@@ -1,47 +1,39 @@
+import { GeistMono } from "geist/font/mono";
+import { GeistSans } from "geist/font/sans";
 import type { Metadata } from "next";
-import { BeforeAfter } from "../components/marketing/BeforeAfter";
-import { ClosingCta } from "../components/marketing/ClosingCta";
-import { Faq } from "../components/marketing/Faq";
-import { Hero } from "../components/marketing/Hero";
+import { TwoDevicesDemo } from "../components/demos/TwoDevicesDemo";
 import { HowItWorks } from "../components/marketing/HowItWorks";
-import { Idea } from "../components/marketing/Idea";
-import { Included } from "../components/marketing/Included";
-import { Problem } from "../components/marketing/Problem";
-import { SNIPPETS, type HighlightedSnippets, type SnippetName } from "../components/marketing/snippets";
-import { TryIt } from "../components/marketing/TryIt";
+import { ClosingCta, Hero, Landing } from "../components/marketing/Landing";
+import { SNIPPETS } from "../components/marketing/snippets";
+import { Story } from "../components/marketing/Story";
+import { SyncDiagram } from "../components/marketing/SyncDiagram";
 import { SiteFooter } from "../components/SiteFooter";
 import { SiteHeader } from "../components/SiteHeader";
 import { highlight } from "../lib/highlight";
 
-export const metadata: Metadata = { alternates: { canonical: "/" } };
-
-async function highlightSnippets(): Promise<HighlightedSnippets> {
-  const entries = await Promise.all(
-    (Object.keys(SNIPPETS) as SnippetName[]).map(async (name) => {
-      const { code, lang, title } = SNIPPETS[name];
-      return [name, { html: await highlight(code, lang), title, lang }] as const;
-    }),
-  );
-  return Object.fromEntries(entries) as HighlightedSnippets;
-}
+export const metadata: Metadata = {
+  title: { absolute: "clientdb · Local reads and writes for Postgres apps" },
+  alternates: { canonical: "/" },
+};
 
 export default async function Home() {
-  const snippets = await highlightSnippets();
+  const examples = await Promise.all(
+    Object.values(SNIPPETS).map(async ({ code, lang, ...step }) => ({
+      ...step,
+      html: await highlight(code, lang),
+    })),
+  );
   return (
-    <>
+    <Landing className={`${GeistSans.className} ${GeistMono.variable}`}>
       <SiteHeader />
       <main id="main">
-        <Hero />
-        <Problem />
-        <Idea />
-        <HowItWorks snippets={snippets} />
-        <BeforeAfter snippets={snippets} />
-        <TryIt />
-        <Included />
-        <Faq />
+        <Hero><SyncDiagram /></Hero>
+        <Story />
+        <HowItWorks examples={examples} />
+        <TwoDevicesDemo />
         <ClosingCta />
       </main>
       <SiteFooter />
-    </>
+    </Landing>
   );
 }

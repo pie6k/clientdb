@@ -1,315 +1,201 @@
 "use client";
 
-import type { ClientDb, EntitiesOf } from "@clientdb/client";
-import { createTestClient } from "@clientdb/client/testing";
-import { live, useLive } from "@clientdb/react";
-import { CheckIcon, LaptopIcon, PlusIcon, SmartphoneIcon, Trash2Icon, Undo2Icon, WifiIcon, WifiOffIcon } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import type { TransactionHandle } from "@clientdb/client";
+import { createTestClient, type TestClient } from "@clientdb/client/testing";
+import { live } from "@clientdb/react";
+import { createSchema, model, t } from "@clientdb/schema";
+import { CheckIcon, LaptopIcon, SmartphoneIcon, Undo2Icon, WifiIcon, WifiOffIcon } from "lucide-react";
+import { useState } from "react";
 import styled, { keyframes } from "styled-components";
 import { Button } from "../../ui/components/Button";
 import { theme } from "../../ui/theme";
-import { tasksSchema } from "./demoSchemas";
+import { Heading, Section } from "../marketing/Landing";
+import { launchTasks } from "../marketing/Story";
 
-type TasksDb = ClientDb<typeof tasksSchema>;
-type Task = EntitiesOf<typeof tasksSchema>["Task"];
+const schema = createSchema({
+  todo: model({ title: t.string(), done: t.boolean() }, { load: "eager" }),
+});
 
-const SEED = [
-  { id: "t1", title: "Design the onboarding flow", done: true, createdAt: 1 },
-  { id: "t2", title: "Write the launch post", done: false, createdAt: 2 },
-  { id: "t3", title: "Invite the beta testers", done: false, createdAt: 3 },
-];
-
-const LATENCIES = [
-  { label: "Fast", ms: 80 },
-  { label: "Slow 3G", ms: 900 },
-];
-
-interface Device {
-  db: TasksDb;
-  setOnline(online: boolean): void;
-}
-
-/**
- * Two real clientdb clients connected to an in-memory server. The network delay is simulated on both legs, so the
- * editing side stays instant while the other device catches up a moment later.
- */
-function createDemo(latency: { current: number }) {
-  const laptop = createTestClient(tasksSchema, { seed: { task: SEED }, latencyMs: () => latency.current });
-  const phone = createTestClient(tasksSchema, { server: laptop.server, latencyMs: () => latency.current });
+function createDemo() {
+  const todo = launchTasks.map((title, index) => ({ id: String(index), title, done: index === 0 }));
+  const laptop = createTestClient(schema, { seed: { todo }, latencyMs: 320 });
+  const phone = createTestClient(schema, { server: laptop.server, latencyMs: 320 });
   return { laptop, phone };
 }
 
 export function TwoDevicesDemo() {
-  const latency = useRef(LATENCIES[0]!.ms);
-  const [demo] = useState(() => createDemo(latency));
-  const [latencyIndex, setLatencyIndex] = useState(0);
-
-  useEffect(() => {
-    latency.current = LATENCIES[latencyIndex]!.ms;
-  }, [latencyIndex]);
-
+  const [{ laptop, phone }] = useState(createDemo);
   return (
-    <Wrap>
+    <Section id="try-it">
+      <Intro>
+        <Heading>Try it offline.</Heading>
+        <p>
+          Take the laptop offline and check off a task. Reconnect to see the phone catch up.
+        </p>
+      </Intro>
       <Devices>
-        <DeviceView name="Your laptop" icon={<LaptopIcon />} device={demo.laptop} />
-        <DeviceView name="Teammate's phone" icon={<SmartphoneIcon />} device={demo.phone} compact />
+        <Device client={laptop} name="Laptop" />
+        <Device client={phone} name="Phone" />
       </Devices>
-      <Controls>
-        <span>Network between the devices and the server:</span>
-        <Segmented role="radiogroup" aria-label="Network speed">
-          {LATENCIES.map((option, index) => (
-            <SegmentButton key={option.label} role="radio" aria-checked={index === latencyIndex} data-active={index === latencyIndex || undefined} onClick={() => setLatencyIndex(index)}>
-              {option.label} · {option.ms} ms
-            </SegmentButton>
-          ))}
-        </Segmented>
-      </Controls>
-    </Wrap>
+      <Caption>Two clientdb clients connected to a simulated server in this tab.</Caption>
+    </Section>
   );
 }
 
-function DeviceView({ name, icon, device, compact }: { name: string; icon: React.ReactNode; device: Device; compact?: boolean }) {
-  const { db } = device;
+const Device = live(({ client, name }: { client: TestClient<typeof schema, {}>; name: "Laptop" | "Phone" }) => {
   const [online, setOnline] = useState(true);
-  const tasks = useLive(() => db.task.orderBy("createdAt").all);
-  const pending = useLive(() => db.$pendingCount);
-  const canUndo = useLive(() => db.$canUndo);
-  const [draft, setDraft] = useState("");
+  const { db } = client;
+  const [pending, setPending] = useState(0);
+  const Icon = name === "Laptop" ? LaptopIcon : SmartphoneIcon;
 
-  const add = (event: FormEvent) => {
-    event.preventDefault();
-    const title = draft.trim();
-    if (!title) return;
-    db.task.create({ title });
-    setDraft("");
-  };
+  // $pendingCount is a snapshot. A confirmation need not change any of the visible rows.
+  function track(handle?: TransactionHandle) {
+    if (!handle) return;
+    const refresh = () => setPending(db.$pendingCount);
+    refresh();
+    void handle.confirmed.then(refresh, refresh);
+  }
 
   return (
-    <DeviceFrame role="region" aria-label={name} data-compact={compact || undefined}>
-      <DeviceBar>
-        <DeviceName>
-          {icon}
-          {name}
-        </DeviceName>
-        <Status data-state={!online ? "offline" : pending > 0 ? "saving" : "saved"}>
-          {!online ? "Offline, changes kept locally" : pending > 0 ? `Syncing ${pending}…` : "All changes synced"}
+    <Window role="region" aria-label={name}>
+      <Bar>
+        <Icon size={18} /> {name}
+        <Status role="status" data-online={online} data-pending={pending > 0}>
+          {!online ? (pending ? `Offline · ${pending} pending` : "Offline") : pending ? "Syncing…" : "Synced"}
         </Status>
-      </DeviceBar>
-      <List>
-        {tasks.map((task) => (
-          <TaskRow key={task.id} task={task} />
+      </Bar>
+      <Tasks>
+        {db.todo.orderBy("id").all.map((task) => (
+          <li key={task.id}>
+            <Toggle role="checkbox" aria-checked={task.done} onClick={() => track(task.update({ done: !task.done }))}>
+              <i>{task.done && <CheckIcon size={14} strokeWidth={3} />}</i>
+              {task.title}
+            </Toggle>
+          </li>
         ))}
-      </List>
-      <AddForm onSubmit={add}>
-        <AddInput value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Add a task…" aria-label={`Add a task on ${name}`} />
-        <Button type="submit" size="icon-sm" variant="outline" aria-label="Add task">
-          <PlusIcon />
-        </Button>
-      </AddForm>
-      <DeviceFooter>
-        <Button size="xs" variant="ghost" disabled={!canUndo} onClick={() => db.$undo()}>
+      </Tasks>
+      <Controls>
+        <Button variant="ghost" size="sm" disabled={!db.$canUndo} onClick={() => track(db.$undo()?.handle)}>
           <Undo2Icon /> Undo
         </Button>
-        <Button
-          size="xs"
-          variant="ghost"
-          onClick={() => {
-            device.setOnline(!online);
-            setOnline(!online);
-          }}
-        >
+        <Button variant="outline" size="sm" onClick={() => {
+          client.setOnline(!online);
+          setOnline(!online);
+        }}>
           {online ? <WifiOffIcon /> : <WifiIcon />}
-          {online ? "Go offline" : "Back online"}
+          {online ? "Go offline" : "Reconnect"}
         </Button>
-      </DeviceFooter>
-    </DeviceFrame>
+      </Controls>
+    </Window>
   );
-}
+});
 
-const TaskRow = live(({ task }: { task: Task }) => (
-  <Row data-done={task.done || undefined} key={`${task.id}-${task.done}-${task.title}`}>
-    <Check type="button" role="checkbox" aria-checked={task.done} aria-label={`Mark "${task.title}" ${task.done ? "not done" : "done"}`} onClick={() => task.update({ done: !task.done })}>
-      {task.done && <CheckIcon />}
-    </Check>
-    <RowTitle>{task.title}</RowTitle>
-    <Remove type="button" aria-label={`Delete "${task.title}"`} onClick={() => task.delete()}>
-      <Trash2Icon />
-    </Remove>
-  </Row>
-));
-
-const flash = keyframes`
-  from { background-color: var(--flash); }
-  to { background-color: transparent; }
-`;
-
-const Wrap = styled.div`
-  ${theme.flex.column.gap("related")}
-`;
-
-const Devices = styled.div`
-  ${theme.grid.gap("related")}
+const Intro = styled.div`
+  ${theme.grid.gap("group").alignCenter}
+  p {
+    color: var(--muted);
+    font-size: 1.125rem;
+    max-width: 28rem;
+    text-wrap: pretty;
+  }
   ${theme.media.md} {
-    ${theme.grid.columns("minmax(0, 1.35fr) minmax(0, 1fr)").alignStart}
+    grid-template-columns: 1fr 1fr;
+    gap: 2rem;
   }
 `;
 
-const DeviceFrame = styled.div`
-  ${theme.flex.column}
-  min-width: 0;
-  border: 1px solid ${theme.color.border};
+const Devices = styled.div`
+  ${theme.grid.gap("group")}
+  margin-block: clamp(1.25rem, 4vw, 2.5rem) 1.25rem;
+  padding: clamp(0.75rem, 4vw, 3.75rem);
+  background: var(--paper);
   border-radius: ${theme.radius.xl};
-  ${theme.color.canvas.asBg}
-  ${theme.elevation.showcase}
-  overflow: hidden;
+  ${theme.media.md} {
+    grid-template-columns: 1fr 1fr;
+    gap: 2rem;
+  }
+  ${theme.media.belowSm} {
+    padding: 0;
+    background: none;
+    gap: 0.75rem;
+  }
+`;
 
-  &[data-compact] {
-    ${theme.media.md} {
-      max-width: ${theme.size(90)};
-      justify-self: center;
-      border-radius: ${theme.size(7)};
-      border-width: 6px;
-      border-color: ${theme.color.sunken};
+const Window = styled.div`
+  ${theme.color.canvas.asBg}
+  border-radius: ${theme.radius.lg};
+  border: 1px solid ${theme.color.border};
+  box-shadow: 0 2px 4px #13204a08, 0 14px 26px -10px #13204a1c;
+`;
+
+const Bar = styled.div`
+  ${theme.flex.alignCenter.gap("inline")}
+  padding: 1rem 1.25rem;
+  font-weight: 550;
+  border-bottom: 1px solid ${theme.color.border};
+  ${theme.media.belowMd} { padding-block: 0.625rem; }
+`;
+
+const Status = styled.span`
+  ${theme.flex.alignCenter.gap("inline")}
+  ${theme.type.caption.mono}
+  margin-left: auto;
+  color: var(--muted);
+  &::before {
+    content: "";
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: ${theme.color.success};
+  }
+  &[data-pending="true"]::before { background: ${theme.color.warning}; }
+  &[data-online="false"]::before { background: ${theme.color.textSecondary}; }
+`;
+
+const Tasks = styled.ul`
+  padding: 0.75rem;
+  ${theme.media.belowMd} { padding-block: 0.25rem; }
+`;
+
+const checked = keyframes`
+  from { background-color: ${theme.color.brandTint}; }
+  to { background-color: transparent; }
+`;
+
+const Toggle = styled.button`
+  ${theme.flex.alignCenter.gap("related")}
+  ${theme.state.focusRing}
+  width: 100%;
+  border-radius: ${theme.radius.md};
+  padding: 0.625rem;
+  cursor: pointer;
+  ${theme.media.belowMd} { padding-block: 0.5rem; }
+  &:hover { background: var(--paper); }
+  i {
+    ${theme.flex.center}
+    width: 1.125rem;
+    height: 1.125rem;
+    border-radius: 0.3125rem;
+    border: 1px solid ${theme.color.textSecondary};
+  }
+  &[aria-checked="true"] {
+    color: var(--muted);
+    text-decoration: line-through;
+    i { ${theme.color.brand.asSurface} border: 0; }
+    @media (prefers-reduced-motion: no-preference) {
+      animation: ${checked} 800ms ease-out;
     }
   }
 `;
 
-const DeviceBar = styled.div`
-  ${theme.flex.alignCenter.justifyBetween.wrap.gap("inline")}
-  padding: ${theme.size(3)} ${theme.size(4)};
-  border-bottom: 1px solid ${theme.color.border};
-  ${theme.color.sunken.alpha(40).asBg}
-`;
-
-const DeviceName = styled.span`
-  ${theme.flex.alignCenter.gap("inline")}
-  ${theme.type.body.medium}
-  ${theme.icon.size(theme.size(4))}
-  ${theme.icon.color(theme.color.textSecondary)}
-`;
-
-const Status = styled.span`
-  ${theme.flex.alignCenter.gap("tight")}
-  ${theme.type.caption.secondary}
-
-  &::before {
-    content: "";
-    width: ${theme.size(1.5)};
-    height: ${theme.size(1.5)};
-    border-radius: ${theme.radius.full};
-    ${theme.color.success.asBg}
-  }
-  &[data-state="saving"]::before {
-    ${theme.color.warning.asBg}
-  }
-  &[data-state="offline"]::before {
-    ${theme.color.textSecondary.asBg}
-  }
-`;
-
-const List = styled.ul`
-  ${theme.flex.column}
-  padding: ${theme.size(2)};
-  min-height: ${theme.size(44)};
-`;
-
-const Row = styled.li`
-  ${theme.flex.alignCenter.gap("related")}
-  padding: ${theme.size(2)} ${theme.size(2)};
-  border-radius: ${theme.radius.md};
-  --flash: ${theme.color.brand.alpha(14)};
-  animation: ${flash} 900ms ${theme.motion.easing.out};
-  ${theme.state.hover(theme.color.sunken.alpha(50).asBg)}
-
-  &[data-done] span {
-    ${theme.color.textSecondary.asColor}
-    text-decoration: line-through;
-  }
-`;
-
-const Check = styled.button`
-  ${theme.flex.center}
-  flex-shrink: 0;
-  width: ${theme.size(5)};
-  height: ${theme.size(5)};
-  border-radius: ${theme.radius.full};
-  border: 1.5px solid ${theme.color.borderControl};
-  cursor: pointer;
-  ${theme.icon.size(theme.size(3))}
-  ${theme.state.focusRing}
-
-  [data-done] > & {
-    ${theme.color.brand.asSurface}
-    border-color: ${theme.color.brand};
-  }
-`;
-
-const RowTitle = styled.span`
-  flex: 1;
-  min-width: 0;
-  ${theme.type.body.ellipsis}
-`;
-
-const Remove = styled.button`
-  ${theme.flex.center}
-  width: ${theme.size(6)};
-  height: ${theme.size(6)};
-  border-radius: ${theme.radius.md};
-  opacity: 0;
-  cursor: pointer;
-  ${theme.color.textSecondary.asColor}
-  ${theme.icon.size(theme.size(3.5))}
-  ${theme.motion.transition("opacity")}
-
-  li:hover > &,
-  &:focus-visible {
-    opacity: 1;
-  }
-`;
-
-const AddForm = styled.form`
-  ${theme.flex.alignCenter.gap("inline")}
-  padding: 0 ${theme.size(3)} ${theme.size(3)};
-`;
-
-const AddInput = styled.input`
-  flex: 1;
-  min-width: 0;
-  ${theme.field.sm.height.paddingX.radius}
-  border: 1px solid ${theme.color.borderControl};
-  ${theme.type.body}
-  ${theme.effects.outlineHidden}
-  ${theme.state.focusRing}
-`;
-
-const DeviceFooter = styled.div`
-  ${theme.flex.alignCenter.justifyBetween}
-  padding: ${theme.size(1.5)} ${theme.size(2)};
-  border-top: 1px solid ${theme.color.border};
-`;
-
 const Controls = styled.div`
-  ${theme.flex.wrap.alignCenter.justifyCenter.gap("inline")}
-  ${theme.type.caption.secondary}
+  ${theme.flex.alignCenter.justifyBetween}
+  padding: 0.75rem;
+  border-top: 1px solid ${theme.color.border};
+  ${theme.media.belowMd} { padding-block: 0.5rem; }
 `;
 
-const Segmented = styled.div`
-  ${theme.flex.inline}
-  padding: 2px;
-  border-radius: ${theme.radius.md};
-  ${theme.color.sunken.asBg}
-`;
-
-const SegmentButton = styled.button`
-  padding: ${theme.size(1)} ${theme.size(2.5)};
-  border-radius: ${theme.radius.sm};
-  ${theme.type.caption.medium}
-  ${theme.color.textSecondary.asColor}
-  cursor: pointer;
-
-  &[data-active] {
-    ${theme.color.canvas.asBg}
-    ${theme.color.text.asColor}
-    ${theme.elevation.control}
-  }
+const Caption = styled.p`
+  ${theme.type.body.secondary.center}
+  text-wrap: balance;
 `;

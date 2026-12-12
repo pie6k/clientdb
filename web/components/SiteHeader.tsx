@@ -27,9 +27,9 @@ export function SiteHeader({ wide = false }: { wide?: boolean }) {
       <SkipLink href="#main">Skip to content</SkipLink>
       <Inner data-wide={wide || undefined}>
         <Wordmark />
-        <Nav aria-label="Main">
+        <Nav aria-label="Main" data-home={pathname === "/" || undefined}>
           {NAV_LINKS.map(({ href, label, match }) => (
-            <NavLink key={href} href={href} data-active={match(pathname) || undefined}>
+            <NavLink key={href} href={pathname === "/" && href === "/docs/how-it-works" ? "#how-it-works" : href} data-active={match(pathname) || undefined}>
               {label}
             </NavLink>
           ))}
@@ -76,6 +76,12 @@ const Nav = styled.nav`
 
   ${theme.media.md} {
     display: flex;
+  }
+  ${theme.media.belowMd} {
+    &[data-home] {
+      display: flex;
+      a:not(:first-child) { display: none; }
+    }
   }
 `;
 

@@ -31,9 +31,6 @@ const PAGE_APPS: Record<string, string> = {
   "web/content/docs/guides/force-sync.mdx": "framecast",
 };
 
-/** Landing snippets that aren't clientdb code: the "before" side of the before-and-after. */
-const LANDING_SKIP = new Set(["normalQuery", "normalMutation", "normalView"]);
-
 /** What an untitled fragment may use without importing it, per app: the name and the line that provides it. */
 const FRAGMENT_CONTEXT: Record<string, Record<string, string>> = {
   todo: {
@@ -119,13 +116,12 @@ async function landingSnippets(): Promise<Snippet[]> {
   const { SNIPPETS } = (await import(file)) as { SNIPPETS: Record<string, { title: string; lang: string; code: string }> };
   const text = readFileSync(file, "utf8");
   return Object.entries(SNIPPETS)
-    .filter(([name, snippet]) => (snippet.lang === "ts" || snippet.lang === "tsx") && !LANDING_SKIP.has(name))
+    .filter(([, snippet]) => snippet.lang === "ts" || snippet.lang === "tsx")
     .map(([name, snippet]) => {
       const lang = snippet.lang as "ts" | "tsx";
       return {
         source: `web/components/marketing/snippets.ts:${lineOf(text, text.indexOf(`  ${name}: {`))} (${name})`,
-        // each section of the page (schema, permissions, local data, models, …) builds on the example app alone
-        page: `landing:${/^[a-z]+/.exec(name)![0]}`,
+        page: "landing",
         app: "todo",
         lang,
         path: appPath(snippet.title, lang),

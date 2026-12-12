@@ -41,7 +41,7 @@ export function SiteFooter() {
       <Inner>
         <Brand>
           <Wordmark />
-          <Tagline>A data layer that makes your app feel instant. Your Postgres, in every browser tab, kept in sync.</Tagline>
+          <Tagline>Postgres sync for TypeScript apps.</Tagline>
         </Brand>
         {COLUMNS.map((column) => (
           <Column key={column.title} aria-label={column.title}>

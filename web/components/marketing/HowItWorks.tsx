@@ -1,232 +1,190 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowRightIcon } from "lucide-react";
+import { Tabs } from "radix-ui";
 import styled from "styled-components";
 import { theme } from "../../ui/theme";
-import { BREAKPOINTS } from "../../ui/theme/values/scales";
-import { TodosPreview } from "../demos/TodosPreview";
-import { HEADER_HEIGHT } from "../SiteHeader";
-import { CodeFiles, SnippetTabs } from "./CodeTabs";
-import { Container, Section, SectionHeader } from "./primitives";
-import type { HighlightedSnippets } from "./snippets";
+import { CodeFrame } from "../CodeFrame";
+import { Heading, Section } from "./Landing";
 
-interface Step {
+interface Example {
+  label: string;
+  detail: string;
   title: string;
-  text: string;
-  panel: (snippets: HighlightedSnippets) => ReactNode;
+  html: string;
 }
 
-const STEPS: Step[] = [
-  {
-    title: "Data schema",
-    text: "Start from the Prisma schema you already have, or write one in TypeScript. It types everything that follows: queries, permissions and components.",
-    panel: (s) => (
-      <SnippetTabs
-        label="Schema source"
-        snippets={s}
-        tabs={[
-          { id: "prisma", label: "Prisma + generator", badge: "Recommended", files: ["schemaPrisma", "schemaFromPrisma"] },
-          { id: "raw", label: "Raw schema", files: ["schemaTs"] },
-        ]}
-      />
-    ),
-  },
-  {
-    title: "Permissions",
-    text: "A small rules file per model says who can see and change what. The rules run on your server, and each user's device only ever receives the rows they allow.",
-    panel: (s) => <CodeFiles files={["permissionsBase", "permissionsTodo", "permissionsIndex"]} snippets={s} />,
-  },
-  {
-    title: "Server endpoint",
-    text: "A single route serves every read and write, for every model. It runs inside your Next.js app or any Node.js server, on the Postgres you already use.",
-    panel: (s) => <CodeFiles files={["route"]} snippets={s} />,
-  },
-  {
-    title: "Client",
-    text: "The data is already on the device, so reading it is a plain function call: no fetching and no loading state. A change shows immediately and is saved in the background.",
-    panel: (s) => (
-      <SnippetTabs
-        label="Client code or preview"
-        snippets={s}
-        tabs={[
-          { id: "code", label: "Code", files: ["clientLive", "clientUseLive", "clientSync"] },
-          { id: "preview", label: "Preview", content: <TodosPreview /> },
-        ]}
-      />
-    ),
-  },
-];
-
-/** Opacity of a step by how far it has travelled through the viewport: 0.3 at the edges, 1 from 20% to 80%. */
-function opacityFor(progress: number) {
-  const p = Math.min(1, Math.max(0, progress));
-  if (p < 0.2) return 0.3 + 0.7 * (p / 0.2);
-  if (p > 0.8) return 0.3 + 0.7 * ((1 - p) / 0.2);
-  return 1;
-}
-
-export function HowItWorks({ snippets }: { snippets: HighlightedSnippets }) {
-  const [active, setActive] = useState(0);
-  const stepRefs = useRef<(HTMLLIElement | null)[]>([]);
-
-  useEffect(() => {
-    const wide = window.matchMedia(`(width >= ${BREAKPOINTS.lg})`);
-    let frame = 0;
-    const update = () => {
-      frame = 0;
-      const viewport = window.innerHeight;
-      let closest = 0;
-      let closestDistance = Infinity;
-      stepRefs.current.forEach((element, index) => {
-        if (!element) return;
-        const rect = element.getBoundingClientRect();
-        element.style.opacity = wide.matches ? String(opacityFor((viewport - rect.top) / (viewport + rect.height))) : "";
-        const distance = Math.abs(rect.top + rect.height / 2 - viewport / 2);
-        if (distance < closestDistance) {
-          closestDistance = distance;
-          closest = index;
-        }
-      });
-      setActive(closest);
-    };
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(update);
-    };
-    update();
-    window.addEventListener("scroll", schedule, { passive: true });
-    window.addEventListener("resize", schedule);
-    wide.addEventListener("change", schedule);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener("scroll", schedule);
-      window.removeEventListener("resize", schedule);
-      wide.removeEventListener("change", schedule);
-    };
-  }, []);
-
+export function HowItWorks({ examples }: { examples: Example[] }) {
   return (
-    <Section aria-labelledby="how-title" id="how-it-works">
-      <Container>
-        <SectionHeader
-          id="how-title"
-          eyebrow="Four files, database to UI"
-          title="How it works"
-          lead="Describe your data, say who may see it, add one endpoint, and use it in your components."
-        />
-        <Layout>
-          <Steps>
-            {STEPS.map((step, index) => (
-              <StepItem
-                key={step.title}
-                ref={(element) => {
-                  stepRefs.current[index] = element;
-                }}
-              >
-                <StepCopy>
-                  <StepNumber aria-hidden>{index + 1}</StepNumber>
-                  <StepTitle>{step.title}</StepTitle>
-                  <StepText>{step.text}</StepText>
-                </StepCopy>
-                <InlinePanel>{step.panel(snippets)}</InlinePanel>
-              </StepItem>
-            ))}
-          </Steps>
-          <Sticky>
-            {STEPS.map((step, index) => (
-              <StickyPanel key={step.title} data-active={index === active || undefined} inert={index !== active}>
-                {step.panel(snippets)}
-              </StickyPanel>
-            ))}
-          </Sticky>
-        </Layout>
-      </Container>
+    <Section id="how-it-works">
+      <Heading>How it works</Heading>
+      <Steps defaultValue={examples.at(-1)!.title} orientation="vertical">
+        <Tabs.List aria-label="How to add clientdb">
+          {examples.map(({ label, title, detail }, index) => (
+            <Step key={title} value={title}>
+              <span>0{index + 1}</span>
+              <span>{label}<small>{detail}</small></span>
+            </Step>
+          ))}
+        </Tabs.List>
+        {examples.map(({ title, html, detail }) => (
+          <Panel key={title} value={title} forceMount>
+            <p>{detail}</p>
+            <div data-scheme="dark">
+              <CodeFrame html={html} title={title} wrap />
+            </div>
+          </Panel>
+        ))}
+      </Steps>
+      <Comparison />
     </Section>
   );
 }
 
-const VIEWPORT = `calc(100vh - ${HEADER_HEIGHT})`;
+/** Counted in the two reference builds in pie6k/clientdb-token-benchmark. */
+function Comparison() {
+  return (
+    <Results id="before-after">
+      <div>
+        <h3>One issue tracker, built twice.</h3>
+        <p>
+          We counted endpoints and cache refresh calls in the Next.js server actions version and the
+          clientdb version. Both took about 1,000 lines.
+        </p>
+      </div>
+      <div>
+        Server endpoints
+        <strong><span>18</span> <ArrowRightIcon /> 1</strong>
+      </div>
+      <div>
+        Manual cache refreshes
+        <strong><span>24</span> <ArrowRightIcon /> 0</strong>
+      </div>
+    </Results>
+  );
+}
 
-const Layout = styled.div`
+const Steps = styled(Tabs.Root)`
+  ${theme.grid.gap("block")}
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: ${theme.gap.section};
   ${theme.media.lg} {
-    ${theme.grid.columns("minmax(0, 0.65fr) minmax(0, 1.35fr)").gap("section")}
+    grid-template-columns: 37fr 58fr;
+    column-gap: 5%;
+    margin-top: ${theme.gap.region};
   }
 `;
 
-const Steps = styled.ol`
-  ${theme.flex.column.gap("section")}
-
-  ${theme.media.lg} {
-    gap: 0;
+const Step = styled(Tabs.Trigger)`
+  display: flex;
+  text-align: left;
+  align-items: baseline;
+  gap: 1rem;
+  width: 100%;
+  padding: 1rem 0;
+  cursor: pointer;
+  border-top: 1px solid ${theme.color.border};
+  font-size: 1.125rem;
+  font-weight: 540;
+  color: var(--muted);
+  span:first-child {
+    font: 500 0.8125rem ${theme.font.mono};
+    color: ${theme.color.textSecondary};
+  }
+  small {
+    display: block;
+    ${theme.type.bodyLarge}
+    margin-top: 0.375rem;
+    color: var(--muted);
+  }
+  &:hover, &[data-state="active"] { color: var(--ink); }
+  &[data-state="active"] {
+    border-color: ${theme.color.brand};
+    span:first-child { color: ${theme.color.brand}; }
+  }
+  &:focus-visible {
+    outline: 2px solid ${theme.color.brand};
+    outline-offset: 0;
+    border-top-color: transparent;
+    & + button { border-top-color: transparent; }
+  }
+  ${theme.media.belowLg} {
+    padding: 0.75rem 0;
+    font-size: 1rem;
+    small { display: none; }
   }
 `;
 
-const StepItem = styled.li`
-  ${theme.flex.column.gap("block")}
-
-  ${theme.media.lg} {
-    min-height: ${VIEWPORT};
-    justify-content: center;
-  }
-`;
-
-const StepCopy = styled.div`
-  ${theme.flex.column.gap("inline")}
-`;
-
-const StepNumber = styled.span`
-  ${theme.flex.center}
-  width: ${theme.size(8)};
-  height: ${theme.size(8)};
-  border-radius: ${theme.radius.full};
-  ${theme.color.brandTint.asBg}
-  ${theme.color.brand.asColor}
-  ${theme.type.body.semibold}
-`;
-
-const StepTitle = styled.h3`
-  ${theme.type.title}
-`;
-
-const StepText = styled.p`
-  ${theme.type.bodyLarge.secondary.pretty}
-`;
-
-const InlinePanel = styled.div`
+const Panel = styled(Tabs.Content)`
+  /* Stack examples in one grid cell so the tallest sets the height before the first click. */
+  grid-area: 2 / 1;
+  &[data-state="inactive"] { visibility: hidden; }
   min-width: 0;
-
+  display: flex;
+  flex-direction: column;
+  p {
+    min-height: 4.5em;
+    color: var(--muted);
+    margin-bottom: 1rem;
+  }
+  > div { flex: 1; }
   ${theme.media.lg} {
-    display: none;
+    grid-area: 1 / 2;
+    p { display: none; }
+  }
+  [data-slot="code-frame"] {
+    background: #121722;
+    border-radius: ${theme.radius.xl};
+    height: 100%;
+  }
+  pre {
+    padding: clamp(0.75rem, 2vw, 1.5rem);
+    letter-spacing: normal;
+    font-size: clamp(0.75rem, 1.05vw, 0.875rem);
+    line-height: 1.55;
   }
 `;
 
-const Sticky = styled.div`
-  display: none;
-
-  ${theme.media.lg} {
-    display: grid;
-    align-items: center;
-    position: sticky;
-    top: ${HEADER_HEIGHT};
-    height: ${VIEWPORT};
+const Results = styled.div`
+  ${theme.grid.columns(2).gap("block").alignCenter}
+  margin-top: ${theme.gap.region};
+  padding: clamp(1.25rem, 4vw, 3rem);
+  border-radius: ${theme.radius.xl};
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 0.9375rem;
+  > div:first-child { grid-column: 1 / -1; }
+  h3 {
+    font-size: clamp(1.5rem, 2.5vw, 1.875rem);
+    font-weight: 530;
+    color: var(--ink);
+    letter-spacing: -0.04em;
   }
-`;
-
-const StickyPanel = styled.div`
-  grid-area: 1 / 1;
-  min-width: 0;
-  opacity: 0;
-  transform: translateY(${theme.size(2)});
-  ${theme.motion.transition("opacity, transform")}
-  pointer-events: none;
-
-  &[data-active] {
-    opacity: 1;
-    transform: none;
-    pointer-events: auto;
+  p {
+    margin-top: 0.5rem;
+    max-width: 28rem;
+    font-size: 1rem;
+    text-wrap: pretty;
   }
-
-  [data-slot="code-body"] {
-    max-height: calc((100vh - ${HEADER_HEIGHT}) * 0.7);
-    overflow-y: auto;
+  strong {
+    ${theme.flex.alignCenter.gap("related")}
+    font-size: clamp(2.25rem, 4.5vw, 4rem);
+    font-weight: 500;
+    letter-spacing: -0.055em;
+    color: ${theme.color.brand};
+  }
+  span { color: var(--ink); }
+  svg { color: ${theme.color.textSecondary}; stroke-width: 1.5; }
+  ${theme.media.md} {
+    grid-template-columns: 2fr 0.8fr 1fr;
+    > div:first-child { grid-column: auto; }
+  }
+  ${theme.media.belowLg} {
+    > div:not(:first-child) {
+      display: flex;
+      flex-direction: column-reverse;
+      justify-content: flex-end;
+      align-self: stretch;
+    }
   }
 `;
