@@ -1,5 +1,6 @@
+import { IDBFactory } from "fake-indexeddb";
 import { afterEach, expect, it } from "vitest";
-import { createDatabaseClient, NotAllowedError } from "@clientdb/client";
+import { createDatabaseClient, indexedDb, NotAllowedError } from "@clientdb/client";
 import { PROTOCOL_VERSION, type AccessPlan, type Limits, type LoadKey, type LoadResult, type StreamMessage, type SyncAction } from "@clientdb/core";
 import { issuesSchema } from "@clientdb/fixtures";
 
@@ -189,6 +190,31 @@ function startLive() {
   const started = start(server, { live: true, WebSocket: FakeSocket as unknown as typeof WebSocket });
   return { ...started, server };
 }
+
+it("a lost socket reply falls back to a pull and keeps the original transaction base across reload", async () => {
+  FakeSocket.sockets = [];
+  const server = fakeServer();
+  const storage = indexedDb({ name: "lost-reply", indexedDB: new IDBFactory() });
+  const { db } = start(server, { storage, multiTab: false, live: true, WebSocket: FakeSocket as unknown as typeof WebSocket });
+  await db.$ready();
+  const socket = FakeSocket.sockets[0]!;
+  const write = db.issue.get("i1")!.update({ title: "Pending" });
+  const syncing = db.$sync();
+  await until(() => socket.sent.some((message) => message.type === "sync"));
+  const sent = socket.sent.filter((message) => message.type === "transactions");
+  expect(sent).toMatchObject([{ transactions: [{ clientTransactionId: write.id, baseSyncId: "1" }] }]);
+  db.$goOffline();
+  await syncing;
+  expect(server.requests.at(-1)?.body?.transactions).toEqual(sent[0]!.transactions);
+  expect(db.$lastSyncId).toBe("2");
+  await db.$close();
+
+  const { db: reopened } = start(server, { storage, multiTab: false, syncOnLoad: false, pushOnWrite: false });
+  await reopened.$ready();
+  expect(reopened.$pendingCount).toBe(1);
+  await reopened.$sync();
+  expect(server.requests.at(-1)?.body).toMatchObject({ sinceSyncId: "2", transactions: sent[0]!.transactions });
+});
 
 it("says hello with the fields its HTTP requests send as headers, and takes the server's limits from its hello", async () => {
   const { db, server } = startLive();

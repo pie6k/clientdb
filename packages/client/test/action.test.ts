@@ -1,5 +1,6 @@
+import { IDBFactory } from "fake-indexeddb";
 import { afterEach, describe, expect, it } from "vitest";
-import { createDatabaseClient, ReadOnlyError, type PersistDelta } from "@clientdb/client";
+import { createDatabaseClient, createMemoryLocks, indexedDb, ReadOnlyError, type PersistDelta } from "@clientdb/client";
 import { toRowArray, type StreamMessage, type WireTransaction } from "@clientdb/core";
 import { issuesSchema } from "@clientdb/fixtures";
 
@@ -92,6 +93,36 @@ async function ready(options: { readonly onError?: (error: Error) => void } = {}
 }
 
 describe("$sync()", () => {
+  it("a follower takes over its pending sync and the closed leader ignores the late reply", async () => {
+    const server = issueServer();
+    const storage = indexedDb({ name: "handoff", indexedDB: new IDBFactory() });
+    const multiTab = { name: `handoff-${Math.random()}`, locks: createMemoryLocks() };
+    const tab = () => {
+      const db = createDatabaseClient({ ...clientOptions(server), storage, multiTab, syncOnLoad: false });
+      cleanups.push(() => db.$close());
+      return db;
+    };
+    const leader = tab();
+    await leader.$ready();
+    await until(() => leader.$role === "leader");
+    const follower = tab();
+    await follower.$ready();
+    expect(follower.$role).toBe("follower");
+
+    server.write("Late reply");
+    const release = server.hold();
+    const syncing = follower.$sync();
+    await until(() => server.pulls.length === 1);
+    await leader.$close();
+    server.write("After handoff");
+    release();
+    await syncing;
+    expect(follower.$role).toBe("leader");
+    expect(follower.issue.get("i1")?.title).toBe("After handoff");
+    expect(leader.issue.get("i1")?.title).toBe("Old");
+    expect(leader.$status).toBe("closed");
+  });
+
   it("waits for a pull that started after the call when one is in flight", async () => {
     const { server, db, issue } = await ready();
     const release = server.hold();
