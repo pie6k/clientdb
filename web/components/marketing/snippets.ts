@@ -56,3 +56,46 @@ export const rules = defineModelRules(schema, "todo", {
 });`,
   },
 ] as const;
+
+export const examples = {
+  request: `export async function openCount() {
+  const response = await fetch("/api/todos/open-count");
+  if (!response.ok) {
+    throw new Error("Count unavailable");
+  }
+  const { count } = await response.json();
+  return count;
+}`,
+  local: `import { db } from "@/sync/db";
+
+export function openCount() {
+  return db.todo.where({ done: false }).count;
+}`,
+  rules: `import { defineModelRules } from "@clientdb/server";
+import { schema } from "@/sync/schema";
+import {
+  isMember, isAdmin
+} from "@/sync/permissions/project";
+
+const rules = defineModelRules(schema, "project", {
+  read: {
+    when: isMember,
+    fields: { inviteCode: isAdmin },
+  },
+});`,
+  route: `import { clientdbHandler } from "@clientdb/server/next";
+import { engine } from "@/sync/engine";
+import { getSession } from "@/auth";
+
+export const { GET, POST } = clientdbHandler(engine, {
+  session: async (request) => {
+    const session = await getSession(request);
+    if (!session) {
+      return null;
+    }
+    return { viewer: session.userId };
+  },
+});`,
+} as const;
+
+export const landingCode = [...snippets.map(({ code }) => code), ...Object.values(examples)];

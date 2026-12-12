@@ -3,6 +3,7 @@ import { ArrowRight, ArrowUpRight, BookOpen } from "lucide-react";
 import type { Metadata, Viewport } from "next";
 import { GitHubIcon } from "../components/GitHubIcon";
 import { Api } from "../components/marketing/Api";
+import { Guide } from "../components/marketing/Guide";
 import styles from "../components/marketing/Landing.module.css";
 import { Replica } from "../components/marketing/Replica";
 import { GITHUB_URL, SITE_DESCRIPTION } from "../components/site";
@@ -24,32 +25,6 @@ function Wordmark() {
       </svg>
       clientdb
     </a>
-  );
-}
-
-function HowItWorks() {
-  return (
-    <section className={styles.how} aria-labelledby="how-it-works">
-      <div>
-        <h2 id="how-it-works" tabIndex={-1}>How sync works</h2>
-        <p>clientdb runs in your app and on your Node.js server. You keep your Postgres database, your auth and your existing API.</p>
-        <a href="/docs/how-it-works">See the architecture <ArrowRight /></a>
-      </div>
-      <div>
-        <article>
-          <h3><a href="/docs/guides/load-modes">Choose what to sync <ArrowUpRight /></a></h3>
-          <p>Use your Prisma models or define a schema in TypeScript. Load small collections up front, fetch relations on demand and leave large tables on the server.</p>
-        </article>
-        <article>
-          <h3><a href="/docs/server/permissions">Set permissions once <ArrowUpRight /></a></h3>
-          <p>One sync endpoint serves every model. Your rules decide which rows reach each user and which edits the server accepts. You don’t need a new route for each view.</p>
-        </article>
-        <article>
-          <h3><a href="/docs/storage">Work offline <ArrowUpRight /></a></h3>
-          <p>With IndexedDB in the browser or SQLite in Swift, local data and pending edits survive a restart. When the device reconnects, clientdb sends those edits and pulls in changes it missed.</p>
-        </article>
-      </div>
-    </section>
   );
 }
 
@@ -78,7 +53,7 @@ export default function Home() {
             <Replica />
           </section>
           <Api />
-          <HowItWorks />
+          <Guide />
           <section className={styles.start}>
             <h2>Add clientdb to your app.</h2>
             <div className={styles.actions}>

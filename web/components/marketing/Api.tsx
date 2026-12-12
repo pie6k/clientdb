@@ -4,16 +4,20 @@ import { ApiTabs } from "./ApiTabs";
 import styles from "./Landing.module.css";
 import { snippets } from "./snippets";
 
-export async function Api() {
-  const panels = await Promise.all(snippets.map(async (snippet) => {
-    // Only the local, type-checked examples reach Shiki. Keep it out of the browser bundle.
-    const html = await codeToHtml(snippet.code, { lang: "ts", theme: "github-light", tabindex: false });
+// Only local, type-checked examples reach Shiki. Keep it out of the browser bundle.
+export async function Highlighted({ code, className }: { code: string; className?: string }) {
+  const html = await codeToHtml(code, { lang: "ts", theme: "github-light", tabindex: false });
+  return <div className={className} dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
+export function Api() {
+  const panels = snippets.map((snippet) => {
     return {
       label: snippet.label,
       code: snippet.code,
       content: (
         <>
-          <div className={styles.code} dangerouslySetInnerHTML={{ __html: html }} />
+          <Highlighted code={snippet.code} className={styles.code} />
           <div className={styles.description}>
             <h2>{snippet.heading}</h2>
             <p>{snippet.detail}</p>
@@ -22,6 +26,6 @@ export async function Api() {
         </>
       ),
     };
-  }));
+  });
   return <ApiTabs panels={panels} />;
 }

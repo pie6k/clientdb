@@ -1,7 +1,7 @@
 /** Against a running production build: yarn node --import tsx web/verify.ts [url] */
 import assert from "node:assert/strict";
 import { chromium, type Page } from "playwright";
-import { snippets } from "./components/marketing/snippets";
+import { examples, snippets } from "./components/marketing/snippets";
 
 const url = process.argv[2] ?? "http://localhost:3000";
 const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL });
@@ -40,6 +40,54 @@ async function verifyApi(page: Page) {
   assert.equal(await page.evaluate(() => document.activeElement?.id), "top");
 }
 
+async function verifyGuide(page: Page) {
+  const frames = page.locator("[data-slot=code-frame]");
+  assert.deepEqual(await frames.locator("pre").allTextContents(), Object.values(examples));
+  for (const frame of await frames.all()) {
+    await frame.getByRole("button", { name: "Copy code" }).click();
+    await frame.getByRole("button", { name: "Copied" }).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), await frame.locator("pre").textContent());
+  }
+  assert.ok(await page.locator("pre").evaluateAll((blocks) => blocks.every((pre) => pre.scrollWidth <= pre.clientWidth)));
+
+  const access = page.getByRole("region", { name: /Your server decides/ });
+  const fields = access.locator("dd");
+  assert.deepEqual(await fields.allTextContents(), ["Sent", "Not sent"]);
+  await access.getByRole("radio", { name: "Admin" }).check();
+  assert.deepEqual(await fields.allTextContents(), ["Sent", "Sent"]);
+  await page.keyboard.press("ArrowRight");
+  assert.deepEqual(await fields.allTextContents(), ["Not sent", "Not sent"]);
+
+  const views = page.getByRole("region", { name: /One edit/ });
+  const counts = views.getByRole("status");
+  const undo = views.getByRole("button", { name: "Undo" });
+  const check = views.getByRole("checkbox", { name: "Update docs" });
+  const totals = () => counts.locator("strong").allTextContents();
+  assert.deepEqual(await totals(), ["2 open", "2 open"]);
+  assert.ok(await undo.isDisabled());
+  await views.getByRole("button", { name: "Go offline" }).click();
+  await check.check();
+  assert.deepEqual(await totals(), ["1 open", "2 open"]);
+  assert.ok(await views.getByText("This device is offline").isVisible());
+  assert.match(await counts.innerText(), /1 queued/);
+  await views.getByRole("button", { name: "Reconnect" }).click();
+  await counts.getByText("Synced").waitFor();
+  assert.deepEqual(await totals(), ["1 open", "1 open"]);
+  await undo.press("Enter");
+  await counts.getByText("Synced").waitFor();
+  assert.deepEqual(await totals(), ["2 open", "2 open"]);
+  assert.ok(!await check.isChecked());
+  await views.getByRole("button", { name: "Go offline" }).click();
+  await check.check();
+  await views.getByRole("checkbox", { name: "Publish package" }).check();
+  assert.match(await counts.innerText(), /2 queued/);
+  assert.deepEqual(await totals(), ["0 open", "2 open"]);
+  await views.getByRole("button", { name: "Reconnect" }).click();
+  await counts.getByText("Synced").waitFor();
+  assert.deepEqual(await totals(), ["0 open", "0 open"]);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+}
+
 try {
   const page = await browser.newPage({
     reducedMotion: "reduce",
@@ -51,7 +99,8 @@ try {
     await page.setViewportSize({ width, height: 844 });
     await page.goto(url, { waitUntil: "networkidle" });
     await verifyApi(page);
-    console.log(`${width}px: layout, snippet contents, links, copy, keyboard and anchor focus passed`);
+    await verifyGuide(page);
+    console.log(`${width}px: layout, snippets, links, copy, keyboard, roles, live queries, reconnect and undo passed`);
   }
 
   for (const path of await page.locator('a[href^="/"]').evaluateAll((links) => links.map((link) => link.getAttribute("href")))) {
@@ -63,7 +112,8 @@ try {
 
   const staticPage = await browser.newPage({ javaScriptEnabled: false });
   await staticPage.goto(url);
-  assert.equal(await staticPage.locator("code").textContent(), snippets[0].code);
+  assert.equal(await staticPage.locator("pre").first().textContent(), snippets[0].code);
+  assert.deepEqual(await staticPage.locator("[data-slot=code-frame] pre").allTextContents(), Object.values(examples));
   assert.equal(await staticPage.getByRole("link", { name: "Read the docs" }).getAttribute("href"), "/docs");
   assert.equal(await staticPage.locator("button").first().isVisible(), false);
   console.log("All local links, quick start and script-free fallback passed");

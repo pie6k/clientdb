@@ -413,6 +413,9 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@clientdb/web@workspace:web"
   dependencies:
+    "@clientdb/client": "workspace:*"
+    "@clientdb/react": "workspace:*"
+    "@clientdb/schema": "workspace:*"
     "@fontsource-variable/instrument-sans": "npm:^5.3.1"
     "@mdx-js/mdx": "npm:^3.1.1"
     "@shikijs/rehype": "npm:^4.6.0"
