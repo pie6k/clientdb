@@ -18,19 +18,18 @@ export const metadata: Metadata = {
 
 export default async function Home() {
   const examples = await Promise.all(
-    Object.values(SNIPPETS).map(async ({ code, lang, ...step }) => ({
-      ...step,
-      html: await highlight(code, lang),
-    })),
+    (Object.keys(SNIPPETS) as Array<keyof typeof SNIPPETS>).map(async (id) => {
+      const { code, lang, ...step } = SNIPPETS[id];
+      return { id, ...step, html: await highlight(code, lang) };
+    }),
   );
   return (
     <Landing className={`${GeistSans.className} ${GeistMono.variable}`}>
       <SiteHeader />
       <main id="main">
-        <Hero><SyncDiagram /></Hero>
-        <Story />
+        <Hero><TwoDevicesDemo /></Hero>
+        <Story><SyncDiagram /></Story>
         <HowItWorks examples={examples} />
-        <TwoDevicesDemo />
         <ClosingCta />
       </main>
       <SiteFooter />

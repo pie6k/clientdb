@@ -1,8 +1,37 @@
 /** Excerpts from the projects and todos app. Each file is checked by yarn docs:check. */
 export const SNIPPETS = {
+  view: {
+    label: "The checkbox and open count",
+    detail: "In React, live() updates each component when the data it reads changes.",
+    title: "src/app/Tasks.tsx",
+    lang: "tsx",
+    code: `
+"use client";
+
+import { live } from "@clientdb/react";
+import { db, type Todo } from "@/sync/db";
+
+export const OpenCount = live(() => {
+  const open = db.todo.where({ done: false }).count;
+  return <span>{open} open</span>;
+});
+
+export const Task = live(({ todo }: { todo: Todo }) => {
+  function toggle() {
+    todo.update({ done: !todo.done });
+  }
+
+  return (
+    <label>
+      <input type="checkbox" checked={todo.done} onChange={toggle} />
+      {todo.title}
+    </label>
+  );
+});`,
+  },
   schema: {
-    label: "Choose what loads up front",
-    detail: "Start with your Prisma models. Load tasks when the app opens and comments on demand.",
+    label: "Which data to load",
+    detail: "Choose from your Prisma models. Load tasks up front and comments on demand.",
     title: "src/sync/schema.ts",
     lang: "ts",
     code: `
@@ -20,8 +49,8 @@ export const schema = fromPrisma(prismaModels, {
 });`,
   },
   permissions: {
-    label: "Set permissions once",
-    detail: "Here, project members see shared tasks. Admins can also see private ones.",
+    label: "Who can see each task",
+    detail: "Define access to tasks once. Here, only admins can see private tasks.",
     title: "src/sync/permissions/todo.ts",
     lang: "ts",
     code: `
@@ -45,8 +74,8 @@ export const todoRules = defineModelRules(schema, "todo", {
 });`,
   },
   route: {
-    label: "Add one sync route",
-    detail: "Use your existing sign-in. The server checks permissions before it sends rows or accepts changes.",
+    label: "One route for the whole checklist",
+    detail: "Use your existing sign-in. One Next.js route checks the rules for every read and write.",
     title: "src/app/api/sync/[...path]/route.ts",
     lang: "ts",
     code: `
@@ -66,8 +95,8 @@ export const { GET, POST } = clientdbHandler(engine, {
 });`,
   },
   client: {
-    label: "Keep a copy in the browser",
-    detail: "IndexedDB keeps the rows and pending edits on the device, even if the tab closes.",
+    label: "The copy in the browser",
+    detail: "IndexedDB keeps tasks and unsent edits on the device, even if the tab closes.",
     title: "src/sync/db.ts",
     lang: "ts",
     code: `
@@ -84,33 +113,5 @@ export const db = createDatabaseClient({
 });
 
 export type Todo = EntitiesOf<typeof schema>["Todo"];`,
-  },
-  view: {
-    label: "Read and write in React",
-    detail: "Check off a task. Both components update from the same local data while the change syncs.",
-    title: "src/app/Tasks.tsx",
-    lang: "tsx",
-    code: `
-"use client";
-
-import { live } from "@clientdb/react";
-import { db, type Todo } from "@/sync/db";
-
-export const OpenCount = live(() => {
-  return <span>{db.todo.where({ done: false }).count}</span>;
-});
-
-export const Task = live(({ todo }: { todo: Todo }) => {
-  function toggle() {
-    todo.update({ done: !todo.done });
-  }
-
-  return (
-    <label>
-      <input type="checkbox" checked={todo.done} onChange={toggle} />
-      {todo.title}
-    </label>
-  );
-});`,
   },
 };

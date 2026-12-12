@@ -1,34 +1,52 @@
 "use client";
 
-import { ArrowRightIcon } from "lucide-react";
+import { ArrowRightIcon, CodeXmlIcon, DatabaseIcon, LaptopIcon, ServerIcon, ShieldCheckIcon } from "lucide-react";
 import { Tabs } from "radix-ui";
 import styled from "styled-components";
 import { theme } from "../../ui/theme";
 import { CodeFrame } from "../CodeFrame";
-import { Heading, Section } from "./Landing";
+import { Copy, Heading, Section } from "./Landing";
+import type { SNIPPETS } from "./snippets";
 
 interface Example {
+  id: keyof typeof SNIPPETS;
   label: string;
   detail: string;
   title: string;
   html: string;
 }
 
+const icons = {
+  view: CodeXmlIcon,
+  schema: DatabaseIcon,
+  permissions: ShieldCheckIcon,
+  route: ServerIcon,
+  client: LaptopIcon,
+};
+
 export function HowItWorks({ examples }: { examples: Example[] }) {
   return (
-    <Section id="how-it-works">
-      <Heading>How it works</Heading>
-      <Steps defaultValue={examples.at(-1)!.title} orientation="vertical">
-        <Tabs.List aria-label="How to add clientdb">
-          {examples.map(({ label, title, detail }, index) => (
-            <Step key={title} value={title}>
-              <span>0{index + 1}</span>
-              <span>{label}<small>{detail}</small></span>
-            </Step>
-          ))}
+    <Section id="code">
+      <Heading>What changes in your code?</Heading>
+      <Intro>
+        The checkbox updates one task. The count asks how many are open.
+        Want that count in a sidebar too? Read it from the same local copy.
+        You don&rsquo;t write another endpoint, repeat the permission rules or tell the sidebar when to refresh.
+      </Intro>
+      <Steps defaultValue="view" orientation="vertical">
+        <Tabs.List aria-label="Checklist code examples">
+          {examples.map(({ id, label, detail }) => {
+            const Icon = icons[id];
+            return (
+              <Step key={id} value={id}>
+                <Icon size={18} aria-hidden />
+                <span>{label}<small>{detail}</small></span>
+              </Step>
+            );
+          })}
         </Tabs.List>
-        {examples.map(({ title, html, detail }) => (
-          <Panel key={title} value={title} forceMount>
+        {examples.map(({ id, title, html, detail }) => (
+          <Panel key={id} value={id} forceMount>
             <p>{detail}</p>
             <div data-scheme="dark">
               <CodeFrame html={html} title={title} wrap />
@@ -46,11 +64,19 @@ function Comparison() {
   return (
     <Results id="before-after">
       <div>
-        <h3>One issue tracker, built twice.</h3>
+        <h3>What about a whole app?</h3>
         <p>
-          We counted endpoints and cache refresh calls in the Next.js server actions version and the
-          clientdb version. Both took about 1,000 lines.
+          We built the same issue tracker with Next.js server actions and with clientdb.
+          Both took about 1,000 lines. The difference was how much we had to keep in sync by hand.
         </p>
+        <details>
+          <summary>What we counted</summary>
+          <p>
+            For features like projects, labels and comments, we counted server actions versus sync
+            routes, and places in the code that refresh cached data. These are counts from those two
+            builds, not requests per click.
+          </p>
+        </details>
       </div>
       <div>
         Server endpoints
@@ -63,6 +89,10 @@ function Comparison() {
     </Results>
   );
 }
+
+const Intro = styled(Copy)`
+  max-width: 45rem;
+`;
 
 const Steps = styled(Tabs.Root)`
   ${theme.grid.gap("block")}
@@ -78,7 +108,7 @@ const Steps = styled(Tabs.Root)`
 const Step = styled(Tabs.Trigger)`
   display: flex;
   text-align: left;
-  align-items: baseline;
+  align-items: flex-start;
   gap: 1rem;
   width: 100%;
   padding: 1rem 0;
@@ -87,8 +117,9 @@ const Step = styled(Tabs.Trigger)`
   font-size: 1.125rem;
   font-weight: 540;
   color: var(--muted);
-  span:first-child {
-    font: 500 0.8125rem ${theme.font.mono};
+  svg {
+    margin-top: 0.25rem;
+    flex-shrink: 0;
     color: ${theme.color.textSecondary};
   }
   small {
@@ -100,7 +131,7 @@ const Step = styled(Tabs.Trigger)`
   &:hover, &[data-state="active"] { color: var(--ink); }
   &[data-state="active"] {
     border-color: ${theme.color.brand};
-    span:first-child { color: ${theme.color.brand}; }
+    svg { color: ${theme.color.brand}; }
   }
   &:focus-visible {
     outline: 2px solid ${theme.color.brand};
@@ -146,7 +177,7 @@ const Panel = styled(Tabs.Content)`
 `;
 
 const Results = styled.div`
-  ${theme.grid.columns(2).gap("block").alignCenter}
+  ${theme.grid.columns(2).gap("block").alignStart}
   margin-top: ${theme.gap.region};
   padding: clamp(1.25rem, 4vw, 3rem);
   border-radius: ${theme.radius.xl};
@@ -154,6 +185,13 @@ const Results = styled.div`
   color: var(--muted);
   font-size: 0.9375rem;
   > div:first-child { grid-column: 1 / -1; }
+  details { margin-top: 0.875rem; }
+  summary {
+    cursor: pointer;
+    color: var(--ink);
+    font-weight: 500;
+    user-select: none;
+  }
   h3 {
     font-size: clamp(1.5rem, 2.5vw, 1.875rem);
     font-weight: 530;

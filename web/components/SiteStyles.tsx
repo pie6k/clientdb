@@ -11,6 +11,10 @@ export const SiteStyles = createGlobalStyle`
     -moz-osx-font-smoothing: grayscale;
   }
 
+  @media (prefers-reduced-motion: no-preference) {
+    html:has(#try-it) { scroll-behavior: smooth; }
+  }
+
   ::selection {
     ${theme.color.brand.alpha(25).asBg}
   }
