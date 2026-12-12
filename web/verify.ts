@@ -15,9 +15,10 @@ async function verifyPalette(page: Page, scheme: "light" | "dark") {
   const diagrams = page.locator("main svg[viewBox]:has(text)");
   assert.deepEqual(await diagrams.evaluateAll((items) => items.map((el) => getComputedStyle(el).color)), Array(4).fill(accent));
   const frames = page.locator("[data-slot=code-frame]");
-  assert.deepEqual(await frames.evaluateAll((items) => items.map((el) => getComputedStyle(el).backgroundColor)), Array(4).fill(surface));
+  const exampleCount = Object.keys(examples).length;
+  assert.deepEqual(await frames.evaluateAll((items) => items.map((el) => getComputedStyle(el).backgroundColor)), Array(exampleCount).fill(surface));
   const code = page.locator("pre.shiki");
-  assert.equal(await code.count(), 5);
+  assert.equal(await code.count(), exampleCount + 1);
   assert.ok(await code.evaluateAll((blocks, scheme) => blocks.every((block) => {
     const tokens = block.querySelectorAll("span[style]");
     return tokens.length > 0 && Array.from(tokens).every((token) => {
@@ -84,6 +85,60 @@ async function verifyApi(page: Page) {
   assert.equal(await page.evaluate(() => document.activeElement?.id), "top");
 }
 
+async function verifyRelations(page: Page) {
+  const demo = page.getByRole("region", { name: /Follow relations/ });
+  const trace = demo.getByRole("status");
+  const docs = demo.getByRole("button", { name: "Comments on Update docs" });
+  const release = demo.getByRole("button", { name: "Comments on Publish package" });
+  const count = () => trace.locator("strong").textContent();
+  assert.equal(await count(), "0 requests after initial sync");
+  assert.ok(await demo.getByText("Website · by Maya").isVisible());
+  await docs.press("Enter");
+  await trace.getByText(/Loading comments/).waitFor();
+  await trace.getByText(/Loaded on demand/).waitFor();
+  assert.equal(await count(), "1 request after initial sync");
+  assert.equal(await trace.getByRole("listitem").count(), 2);
+  await docs.click();
+  assert.equal(await docs.getAttribute("aria-expanded"), "false");
+  await docs.click();
+  assert.match(await trace.innerText(), /Read locally/);
+  assert.equal(await count(), "1 request after initial sync");
+  await release.click();
+  await trace.getByText("Tests passed on both platforms.").waitFor();
+  assert.equal(await count(), "2 requests after initial sync");
+  assert.equal(await trace.getByRole("listitem").count(), 1);
+  await docs.click();
+  assert.match(await trace.innerText(), /Read locally/);
+  assert.equal(await count(), "2 requests after initial sync");
+  await demo.getByRole("button", { name: "Reset" }).click();
+  assert.equal(await count(), "0 requests after initial sync");
+  assert.equal(await trace.getByRole("listitem").count(), 0);
+}
+
+async function verifyComparison(page: Page) {
+  const comparison = page.getByRole("region", { name: /Stop tracking which pages/ });
+  assert.deepEqual(await comparison.getByRole("cell").allTextContents(), ["17", "0", "24", "0", "0", "1", "2,610", "2,596"]);
+  const summary = comparison.locator("summary");
+  await summary.press("Enter");
+  assert.ok(await comparison.getByText(/router.refresh/).isVisible());
+  const rows = comparison.getByRole("table", { name: /Breakdown/ }).locator("tbody tr");
+  const totals = await rows.evaluateAll((rows) => [1, 2].map((column) => {
+    return rows.reduce((sum, row) => sum + Number(row.children[column]?.textContent), 0);
+  }));
+  assert.deepEqual(totals, [17, 24]);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await summary.click();
+  const action = comparison.getByRole("heading", { level: 3 });
+  assert.equal(await action.innerText(), "Change a due date");
+  await comparison.getByRole("radio", { name: "Comment" }).check();
+  assert.equal(await action.innerText(), "Add a comment");
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await action.innerText(), "Remove a team member");
+  assert.ok(await comparison.getByText("beforeCommit").isVisible());
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await action.innerText(), "Change a due date");
+}
+
 async function verifyGuide(page: Page) {
   const frames = page.locator("[data-slot=code-frame]");
   assert.deepEqual(await frames.locator("pre").allTextContents(), Object.values(examples));
@@ -93,6 +148,8 @@ async function verifyGuide(page: Page) {
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), await frame.locator("pre").textContent());
   }
   assert.ok(await page.locator("pre").evaluateAll((blocks) => blocks.every((pre) => pre.scrollWidth <= pre.clientWidth)));
+  await verifyRelations(page);
+  await verifyComparison(page);
 
   const access = page.getByRole("region", { name: /Your server decides/ });
   const fields = access.locator("dd");
@@ -151,7 +208,7 @@ try {
       await verifyPalette(page, colorScheme);
       await verifyApi(page);
       await verifyGuide(page);
-      console.log(`${colorScheme} ${width}px: palette, layout, snippets, links, copy, keyboard, roles, live queries, reconnect and undo passed`);
+      console.log(`${colorScheme} ${width}px: palette, layout, snippets, links, copy, keyboard, relations, tracker comparison, roles, live queries, reconnect and undo passed`);
     }
   }
   await verifyThemeControl(page);
@@ -166,6 +223,7 @@ try {
   const staticPage = await browser.newPage({ javaScriptEnabled: false, colorScheme: "dark" });
   await staticPage.goto(url);
   await verifyPalette(staticPage, "dark");
+  await verifyComparison(staticPage);
   assert.equal(await staticPage.locator("pre").first().textContent(), snippets[0].code);
   assert.deepEqual(await staticPage.locator("[data-slot=code-frame] pre").allTextContents(), Object.values(examples));
   assert.equal(await staticPage.getByRole("link", { name: "Read the docs" }).getAttribute("href"), "/docs");

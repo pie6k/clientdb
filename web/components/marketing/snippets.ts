@@ -71,6 +71,20 @@ export const examples = {
 export function openCount() {
   return db.todo.where({ done: false }).count;
 }`,
+  relations: `import type { Todo } from "@/sync/db";
+
+export function byline(todo: Todo) {
+  return {
+    project: todo.project.name,
+    author: todo.author.name,
+  };
+}
+
+export function thread(todo: Todo) {
+  return todo.comments
+    .orderBy("createdAt")
+    .all;
+}`,
   rules: `import { defineModelRules } from "@clientdb/server";
 import { schema } from "@/sync/schema";
 import {

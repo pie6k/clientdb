@@ -3,8 +3,10 @@ import { CodeFrameShell } from "../CodeFrame";
 import { AccessPreview } from "./AccessPreview";
 import { Highlighted } from "./Api";
 import styles from "./Guide.module.css";
+import { IssueTracker } from "./IssueTracker";
 import { LiveQueries } from "./LiveQueries";
 import { LoadModes, WriteSources, WriteTimeline } from "./Plates";
+import { RelationPreview } from "./RelationPreview";
 import { examples } from "./snippets";
 
 function Example({ title, code }: { title: string; code: string }) {
@@ -36,12 +38,29 @@ function Workflow() {
   );
 }
 
+function Relations() {
+  return (
+    <section aria-labelledby="relations">
+      <div className={styles.lead}>
+        <h2 id="relations">Follow relations in TypeScript.</h2>
+        <p>Now show the project and author beside each todo. TypeScript knows both relations from your schema. Here, projects and users sync at launch, so reading their names makes no request.</p>
+        <p>Comments load on demand. Open a thread and clientdb requests just that todo’s comments. Open it again and they’re already on the device.</p>
+      </div>
+      <div className={styles.pair}>
+        <Example title="Reading a todo’s relations" code={examples.relations} />
+        <RelationPreview />
+      </div>
+      <a href="/docs/client/queries">Read related rows <ArrowRight /></a>
+    </section>
+  );
+}
+
 function Selection() {
   return (
     <section className={styles.split} aria-labelledby="data">
       <div>
         <h2 id="data">Choose what lives on the device.</h2>
-        <p>A local count only includes rows on the device. Use your Prisma models or a TypeScript schema to choose what loads and when.</p>
+        <p>A local count only includes rows on the device. Use your Prisma models or a TypeScript schema to choose which rows arrive up front and which load later.</p>
         <dl className={styles.modes}>
           <dt>On launch</dt>
           <dd>For small collections, load all the rows the user can read. The count is complete even offline.</dd>
@@ -143,11 +162,13 @@ export function Guide() {
   return (
     <div className={styles.guide}>
       <Workflow />
+      <Relations />
       <Selection />
       <Permissions />
       <Views />
       <Writes />
       <ServerChanges />
+      <IssueTracker />
       <Integration />
     </div>
   );

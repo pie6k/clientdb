@@ -38,8 +38,8 @@
   font: 560 1rem "Instrument Sans Variable", sans-serif;
 }
 .guide .example button {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   color: var(--body);
 }
 .guide .example button:hover { color: var(--accent); background: var(--tint); }
@@ -81,7 +81,7 @@
   border: 1px solid var(--rule);
   border-radius: 9px;
 }
-.preview label {
+.preview label, .changes label {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -95,7 +95,7 @@
   border-radius: 6px;
   cursor: pointer;
 }
-.preview input, .client input {
+.preview input, .changes input, .client input {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -103,9 +103,9 @@
   opacity: 0;
   cursor: pointer;
 }
-.preview label:hover { background: var(--tint); }
+.preview label:hover, .changes label:hover { background: var(--tint); }
 .preview label:has(:checked) { background: var(--accent); color: var(--on-accent); }
-.preview label:has(:focus-visible), .client input:focus-visible + svg {
+.preview label:has(:focus-visible), .changes label:has(:focus-visible), .client input:focus-visible + svg {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -133,18 +133,18 @@
   border-radius: 10px;
   overflow: hidden;
 }
-.toolbar, .live figcaption, .live button, .client label {
+.toolbar, .live figcaption, .live button, .relations button, .client label, .todo {
   display: flex;
   align-items: center;
   gap: 12px;
 }
-.toolbar, .live figcaption { justify-content: space-between; }
+.toolbar, .live figcaption, .todo { justify-content: space-between; }
 .toolbar {
   padding: 6px 18px 6px 24px;
   border-bottom: 1px solid var(--rule);
 }
-.live strong { font-weight: 600; }
-.live button {
+.live strong, .relations strong { font-weight: 600; }
+.live button, .relations button {
   color: var(--accent);
   min-height: 44px;
   flex: none;
@@ -154,9 +154,9 @@
   font-weight: 560;
   border-radius: 6px;
 }
-.live button:disabled { cursor: default; color: var(--muted); }
-.live button:enabled:hover { background: var(--tint); }
-.toolbar svg { width: 18px; }
+.live button:disabled, .relations button:disabled { cursor: default; color: var(--muted); }
+.live button:enabled:hover, .relations button:enabled:hover { background: var(--tint); }
+.toolbar svg, .todo svg { width: 18px; }
 .client label {
   position: relative;
   min-height: 48px;
@@ -195,9 +195,27 @@
 .counts span { min-width: 9ch; color: var(--accent); font: .85rem var(--mono); }
 .counts [data-connected="false"] { color: var(--body); }
 .counts svg { margin: 0 auto 7px; }
-.live figcaption { margin-top: 14px; }
+.live figcaption, .relations figcaption { margin-top: 14px; }
 .live figcaption span { max-width: 36ch; }
 .live figcaption button { padding-inline: 16px; border: 1px solid var(--accent); }
+
+.todo { padding: 14px 18px 14px 24px; }
+.todo + .todo { border-top: 1px solid var(--rule); }
+.todo:has([aria-expanded="true"]) { box-shadow: inset 3px 0 var(--accent); }
+.todo [aria-expanded="true"], .todo [aria-expanded="true"]:enabled:hover {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.todo span, .trace { display: block; color: var(--body); font-size: .94rem; }
+.trace { padding: 18px 24px; background: var(--tint); }
+.trace strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--accent);
+  font: 500 .94rem/1.6 var(--mono);
+}
+.trace ul { color: var(--ink); margin-top: 6px; }
+.trace li { border-left: 2px solid var(--accent); padding-left: 12px; }
 
 .server > h2, .server > p { text-align: center; }
 .server > p { max-width: 65ch; margin-inline: auto; }
@@ -208,6 +226,69 @@
   margin-block: 46px 58px;
 }
 .server .pair p { margin-top: 12px; }
+
+.countsTable, .changes, .method { font-size: 1rem; min-width: 0; }
+.countsTable { width: 100%; align-self: stretch; }
+.countsTable th, .countsTable td {
+  padding-block: 15px;
+  text-align: right;
+  border-bottom: 1px solid var(--rule);
+  line-height: 1.35;
+}
+.countsTable th { font-weight: 560; }
+.countsTable th:first-child { text-align: left; }
+.countsTable thead th:not(:first-child) { width: 28%; padding-left: 8px; }
+.countsTable tbody th { color: var(--body); font-weight: 450; }
+.countsTable td { font-size: 1.4em; font-weight: 550; font-variant-numeric: tabular-nums; }
+.pair > .countsTable tr > :last-child, .change dt:last-of-type { color: var(--accent); }
+.countsTable code, .change code { color: var(--ink); font: .91em var(--mono); }
+.method { margin-top: 12px; }
+.method summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  min-height: 44px;
+  font-weight: 550;
+  color: var(--accent);
+}
+.method summary::-webkit-details-marker { display: none; }
+.method summary:hover { text-decoration: underline; text-underline-offset: .2em; }
+.method summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.method summary svg { width: 18px; }
+.method[open] svg { transform: rotate(180deg); }
+.method p { margin-top: 12px; }
+.method th, .method td { font-size: .94rem; padding-block: 6px; }
+.method table { margin-top: 14px; }
+
+.changes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+}
+.changes > div { display: contents; }
+.changes label {
+  grid-row: 1;
+  border-radius: 0;
+  min-height: 52px;
+  border-bottom: 1px solid var(--rule);
+}
+.changes label:has(:checked) {
+  background: var(--surface);
+  color: var(--accent);
+  border-color: currentColor;
+  box-shadow: inset 0 -1px currentColor;
+}
+.change {
+  grid-area: 2 / 1 / 3 / -1;
+  padding: 24px;
+  visibility: hidden;
+}
+.changes label:has(:checked) + .change { visibility: visible; }
+.change dt { margin-top: 16px; font-weight: 600; }
+.change dd { margin-top: 4px; color: var(--body); }
 
 @media (max-width: 1020px) {
   .guide .example pre { padding: 16px; font-size: .8125rem; }
@@ -228,8 +309,13 @@
 @media (max-width: 520px) {
   .guide .example pre { padding: 12px; font-size: clamp(.75rem, 3.4vw, .875rem); }
   .guide .example > div:first-child { padding-inline: 12px 4px; font-size: .94rem; }
-  .preview label, .guide figcaption { font-size: .85rem; }
-  .toolbar, .client label { padding-inline: 14px; }
+  .preview label, .changes label, .guide figcaption { font-size: .85rem; }
+  .countsTable { font-size: .875rem; }
+  .countsTable thead th:not(:first-child) { width: 25%; }
+  .change { padding: 18px 14px; }
+  .toolbar, .client label, .todo, .trace { padding-inline: 14px; }
+  .todo { gap: 4px; }
+  .todo button, .todo span, .trace, .trace strong { font-size: .875rem; }
   .counts { font-size: .8125rem; }
   .counts strong { font-size: 1.25rem; }
   .counts span { font-size: .75rem; }
@@ -238,6 +324,6 @@
 }
 
 @media (scripting: none), print {
-  .guide button, .preview, .live, .hint { display: none; }
-  .split:has(.live), .split:has(.preview) { grid-template-columns: minmax(0, 68ch); }
+  .guide button, .preview, .live, .hint, .relations { display: none; }
+  .split:has(.live), .split:has(.preview), .pair:has(.relations) { grid-template-columns: minmax(0, 68ch); }
 }
