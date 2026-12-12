@@ -861,10 +861,8 @@ function createLiveTransport(
     for (const replay of asked) ws.send(JSON.stringify({ type: "interest", add: [], replay } satisfies ClientMessage));
   }
 
-  async function open() {
+  function open(url: URL) {
     const WS = options.WebSocket ?? globalThis.WebSocket;
-    const url = await http.liveUrl();
-    if (signal.aborted) return;
     const ws = new WS(url);
     const connection: Connection = { ws, sent: new Set(), firstSent: { own: [], others: [] }, barriers: null };
     current = connection;
@@ -1374,17 +1372,19 @@ function createDriver(host: DriverHost): Driver {
   /** Realtime: a first visit needs the viewer's rows before the socket can resume from a sync id. */
   function connect(): Promise<void> {
     if (connecting) return connecting;
-    if (live.socket || signal.aborted || offline || role !== "leader") return Promise.resolve();
+    const canConnect = () => !live.socket && !signal.aborted && !offline && role === "leader";
+    if (!canConnect()) return Promise.resolve();
     connecting = (async () => {
       try {
         if (recovering.reset) await recovering.reset;
         if (recovering.revalidate) await recovering.revalidate;
         if (view.replica.syncId === null) await freshLoad();
         else if (staleModels.length) await freshLoad(staleModels);
-        if (signal.aborted || offline || role !== "leader") return;
+        if (!canConnect()) return;
         setStatus("connecting");
         if (schemaRegistration) await schemaRegistration;
-        await live.open();
+        const url = await http.liveUrl();
+        if (canConnect()) live.open(url);
       } catch (error) {
         failed(error);
         throw error;
@@ -1636,6 +1636,7 @@ function createDriver(host: DriverHost): Driver {
     goOffline() {
       offline = true;
       clearRetry();
+      if (status === "connecting") setStatus("offline");
       live.socket?.close();
     },
     async close({ discard = false } = {}) {

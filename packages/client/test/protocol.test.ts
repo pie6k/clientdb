@@ -191,6 +191,32 @@ function startLive() {
   return { ...started, server };
 }
 
+it("stays offline if the live URL finishes resolving after $goOffline()", async () => {
+  FakeSocket.sockets = [];
+  const server = fakeServer();
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const { db } = start(server, {
+    live: true,
+    WebSocket: FakeSocket as unknown as typeof WebSocket,
+    token: async () => {
+      if (server.requests.length) await pending; // Bootstrap first, then pause the live connection.
+      return null;
+    },
+  });
+  const ready = db.$ready();
+  await until(() => db.$status === "connecting");
+  db.$goOffline();
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(FakeSocket.sockets).toHaveLength(0);
+  expect(db.$status).toBe("offline");
+  db.$reconnectNow();
+  await ready;
+  expect(FakeSocket.sockets).toHaveLength(1);
+  expect(db.$status).toBe("online");
+});
+
 it("a lost socket reply falls back to a pull and keeps the original transaction base across reload", async () => {
   FakeSocket.sockets = [];
   const server = fakeServer();
