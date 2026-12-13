@@ -33,7 +33,14 @@ export function ThemeToggle() {
 }
 
 const Toggle = styled(Button)`
-  ${theme.color.textSecondary.asColor}
+  && {
+    width: 40px;
+    height: 40px;
+    ${theme.color.text.asColor}
+    ${theme.state.hover(theme.color.brand.asColor)}
+    svg { width: 19px; height: 19px; }
+    cursor: pointer;
+  }
 
   & [data-icon="sun"] {
     display: none;

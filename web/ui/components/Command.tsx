@@ -143,7 +143,7 @@ const StyledInput = styled(CommandPrimitive.Input)`
   border-radius: ${theme.radius.md};
   background-color: transparent;
   padding-block: ${theme.size(3)};
-  ${theme.type.body}
+  ${theme.type.field}
   ${theme.effects.outlineHidden}
 
   &::placeholder {

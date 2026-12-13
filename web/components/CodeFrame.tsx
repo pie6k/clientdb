@@ -53,7 +53,7 @@ export function CodeFrameShell({
   const label = title ?? (language ? (LANGUAGE_LABELS[language] ?? language) : undefined);
   return (
     <Frame className={className} data-slot="code-frame">
-      <Header data-has-title={title ? true : undefined}>
+      <Header>
         <span>{label}</span>
         <CopyButton getText={() => body.current?.querySelector("pre")?.textContent ?? ""} />
       </Header>
@@ -73,42 +73,53 @@ export const Frame = styled.div`
 
 const Header = styled.div`
   ${theme.flex.alignCenter.justifyBetween.gap("inline")}
-  height: ${theme.size(10)};
-  padding-inline: ${theme.size(4)} ${theme.size(1.5)};
+  height: 52px;
+  padding-inline: 20px 10px;
   border-bottom: 1px solid ${theme.color.border};
-  ${theme.type.caption.secondary}
+  ${theme.color.text.asColor}
+  font: 560 1rem ${theme.font.sans};
 
-  &[data-has-title] {
-    font-family: ${theme.font.mono};
+  span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  @media (max-width: 520px) {
+    padding-inline: 12px 4px;
+    font-size: .94rem;
   }
 `;
 
 export const Body = styled.div`
   & pre {
     overflow-x: auto;
-    padding: ${theme.size(4)};
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    padding: 20px;
     background: transparent !important;
-    ${theme.type.code}
-    font-size: 0.8125rem;
-    line-height: 1.7;
+    font: clamp(.8125rem, 1.08vw, .9375rem)/1.65 ${theme.font.mono};
+    letter-spacing: -.025em;
     tab-size: 2;
+    @media (max-width: 1020px) { padding: 16px; font-size: .8125rem; }
+    @media (max-width: 520px) { padding: 12px; font-size: clamp(.75rem, 3.4vw, .875rem); }
   }
   & code {
-    font-family: ${theme.font.mono};
+    font: inherit;
   }
 `;
 
 const CopyTrigger = styled.button`
   ${theme.flex.center}
-  width: ${theme.size(7)};
-  height: ${theme.size(7)};
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
   border-radius: ${theme.radius.md};
   ${theme.color.textSecondary.asColor}
   ${theme.color.ghost.interactive.asBg}
   ${theme.motion.transition("colors")}
   ${theme.icon.size(theme.size(3.5))}
   cursor: pointer;
-  ${theme.state.hover(theme.color.text.asColor)}
+  ${theme.state.hover(theme.color.brand.asColor)}
   ${theme.state.focusRing}
 
   &[data-copied] {

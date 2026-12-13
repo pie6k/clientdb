@@ -1,38 +1,15 @@
 .page {
-  color-scheme: light dark;
-  --ink: light-dark(#14171a, #f2f4f8);
-  --body: light-dark(#4c5158, #b6becb);
-  --accent: light-dark(#173df1, #809fff);
-  --accent-hover: light-dark(#0e2abb, #a2b9ff);
-  --on-accent: light-dark(#fff, #081127);
-  --paper: light-dark(#fafbf9, #0c0f15);
-  --surface: light-dark(#fff, #131821);
-  --rule: light-dark(#d8dcd9, #303847);
-  --tint: light-dark(#edf1ff, #182748);
-  --hover: light-dark(#f6f8fc, #1d2433);
-  --focus: light-dark(#6378ce, #89a6ff);
-  --muted: light-dark(#666e78, #929cac);
-  --control: light-dark(#858b96, #778499);
   --columns: minmax(0, 53fr) minmax(0, 47fr);
   --gutter: clamp(36px, 6vw, 92px);
-  --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   background: var(--paper);
   color: var(--ink);
-  font: 450 1.125rem/1.55 "Instrument Sans Variable", sans-serif;
+  font-size: 1.125rem;
+  line-height: 1.55;
   letter-spacing: -.015em;
 }
 
-/* Keep scheme declarations next to light-dark(): the CSS compiler uses
-   them to provide fallbacks for browsers without native light-dark(). */
-:global([data-scheme="light"]) .page { color-scheme: light; }
-:global([data-scheme="dark"]) .page { color-scheme: dark; }
-@media (prefers-color-scheme: dark) {
-  :global(html:not([data-scheme])) .page :global(.shiki),
-  :global(html:not([data-scheme])) .page :global(.shiki) span { color: var(--shiki-dark); }
-}
-
 .wrap {
-  width: min(1160px, 88%);
+  width: var(--site-width);
   margin-inline: auto;
 }
 
@@ -42,10 +19,8 @@
   justify-content: space-between;
 }
 
-.page header { min-height: 84px; border-bottom: 1px solid var(--rule); }
-.page header button { width: 40px; height: 40px; color: var(--ink); margin-inline: -10px; }
-.page header button:hover { color: var(--accent); background: var(--tint); }
-.page header button svg { width: 19px; height: 19px; }
+.page header { min-height: var(--header-height); border-bottom: 1px solid var(--rule); }
+.page header button { margin-inline: -10px; }
 .page nav { gap: 32px; }
 .page footer { min-height: 108px; border-top: 1px solid var(--rule); }
 
@@ -67,8 +42,6 @@
 }
 .page [tabindex="-1"]:focus { outline: none; }
 .page button { cursor: pointer; }
-.page .brand { font-size: 1.65rem; font-weight: 690; letter-spacing: -.055em; }
-.brand svg { color: var(--accent); }
 
 .hero {
   display: grid;
@@ -200,7 +173,6 @@
 }
 
 @media (min-width: 801px) and (max-height: 820px) {
-  .page header { min-height: 72px; }
   .hero { padding-block: 36px; }
   .page h1 { font-size: min(6vw, 4.75rem); }
   .hero p { font-size: 1.125rem; margin-block: 20px 24px; }
@@ -208,7 +180,6 @@
 }
 
 @media (max-width: 1020px) {
-  .wrap { width: 92%; }
   .api { --panel-width: 55%; }
   .page { --gutter: 32px; font-size: 1rem; }
   .tabs { gap: 16px; padding-inline: 16px; }
@@ -217,9 +188,7 @@
 }
 
 @media (max-width: 800px) {
-  .wrap { width: min(90%, 600px); }
   .page nav { gap: 18px; }
-  .page header { min-height: 68px; }
   .hero, .panel:not([hidden]) { grid-template-columns: 100%; }
   .hero { padding-block: 36px 22px; gap: 22px; }
   .hero p { margin-block: 18px 22px; max-width: none; }
@@ -243,7 +212,6 @@
 }
 
 @media (max-width: 520px) {
-  .page .brand { font-size: 1.35rem; gap: 6px; }
   .page header span { display: none; }
   .page a { font-size: .9375rem; }
   .page nav { gap: 14px; }

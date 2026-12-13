@@ -25,32 +25,6 @@
 .lead p, .guide .note { max-width: 68ch; }
 .guide .note { margin-top: 28px; }
 
-.guide .example {
-  border-color: var(--rule);
-  border-radius: 10px;
-  background: var(--surface);
-}
-.guide .example > div:first-child {
-  padding-inline: 20px 10px;
-  height: 52px;
-  border-color: var(--rule);
-  color: var(--ink);
-  font: 560 1rem "Instrument Sans Variable", sans-serif;
-}
-.guide .example button {
-  width: 44px;
-  height: 44px;
-  color: var(--body);
-}
-.guide .example button:hover { color: var(--accent); background: var(--tint); }
-.guide .example pre {
-  font: clamp(.8125rem, 1.08vw, .9375rem)/1.65 var(--mono);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  padding: 20px;
-  letter-spacing: -.025em;
-}
-.guide .example pre code { font: inherit; }
 .pair .example pre { min-height: calc(8lh + 40px); }
 
 .plate, .sources {
@@ -291,7 +265,6 @@
 .change dd { margin-top: 4px; color: var(--body); }
 
 @media (max-width: 1020px) {
-  .guide .example pre { padding: 16px; font-size: .8125rem; }
   .modes { gap: 12px; }
 }
 
@@ -307,8 +280,6 @@
 }
 
 @media (max-width: 520px) {
-  .guide .example pre { padding: 12px; font-size: clamp(.75rem, 3.4vw, .875rem); }
-  .guide .example > div:first-child { padding-inline: 12px 4px; font-size: .94rem; }
   .preview label, .changes label, .guide figcaption { font-size: .85rem; }
   .countsTable { font-size: .875rem; }
   .countsTable thead th:not(:first-child) { width: 25%; }

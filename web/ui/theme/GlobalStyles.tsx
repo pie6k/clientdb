@@ -19,6 +19,14 @@ const variables = css`
   [${SCHEME_ATTRIBUTE}="dark"] {
     ${colorDeclarations("dark")}
   }
+
+  /* Without the pre-paint script, follow the system preference. */
+  @media (prefers-color-scheme: dark) {
+    :root:not([${SCHEME_ATTRIBUTE}]) {
+      color-scheme: dark;
+      ${colorDeclarations("dark")}
+    }
+  }
 `;
 
 /** Tailwind v4.3's preflight, ported verbatim: shadcn components assume this reset, so parity depends on it. */

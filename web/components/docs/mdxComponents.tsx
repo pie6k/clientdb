@@ -58,7 +58,7 @@ export function Table(props: ComponentProps<"table">) {
 
 const AnchorLink = styled.a`
   position: absolute;
-  left: calc(-1 * ${theme.size(6)});
+  left: max(-5vw, -24px);
   top: 50%;
   translate: 0 -50%;
   ${theme.flex.center}
@@ -81,15 +81,18 @@ const TableScroll = styled.div`
   margin-block: ${theme.gap.block};
   border: 1px solid ${theme.color.border};
   border-radius: ${theme.radius.lg};
+  ${theme.color.raised.asBg}
 
   & table {
     width: 100%;
-    ${theme.type.body}
+    font-size: .975rem;
+    line-height: 1.55;
   }
   & th {
     text-align: left;
-    ${theme.type.body.medium}
-    ${theme.color.sunken.alpha(60).asBg}
+    font-weight: 560;
+    ${theme.color.text.asColor}
+    ${theme.color.sunken.asBg}
   }
   & th,
   & td {
@@ -100,9 +103,12 @@ const TableScroll = styled.div`
   & tr:last-child td {
     border-bottom: 0;
   }
-  & td code {
-    white-space: normal;
-    overflow-wrap: anywhere;
+  /* Let names like syncIntervalMs contribute their intrinsic width before
+     the table allocates space to longer descriptions. */
+  @media (width > 40rem) {
+    & th, & td:first-child {
+      overflow-wrap: normal;
+    }
   }
 
   @media (max-width: 40rem) {
@@ -133,7 +139,8 @@ const TableScroll = styled.div`
       content: attr(data-column);
       display: block;
       margin-bottom: ${theme.size(1)};
-      ${theme.type.caption.secondary.medium}
+      ${theme.type.body.medium}
+      ${theme.color.muted.asColor}
     }
   }
 `;

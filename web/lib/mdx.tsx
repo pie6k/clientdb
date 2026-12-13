@@ -8,7 +8,7 @@ import remarkGfm from "remark-gfm";
 import { CodeBlock, DocLink, Heading2, Heading3, Table } from "../components/docs/mdxComponents";
 import { DataFlow } from "../components/docs/DataFlow";
 import { headingAliases } from "./headingAliases";
-import { labelTransformer, SHIKI_THEMES } from "./highlight";
+import { labelTransformer, SHIKI_OPTIONS } from "./highlight";
 
 /** Repeat column labels when the phone layout stacks each table row. */
 function mobileTableLabels() {
@@ -53,7 +53,7 @@ export async function renderMdx(source: string, slug: string) {
   const { default: Content } = await evaluate(source, {
     ...runtime,
     remarkPlugins: [remarkGfm, mobileTableLabels],
-    rehypePlugins: [rehypeSlug, [rehypeShiki, { themes: SHIKI_THEMES, defaultColor: false, transformers: [labelTransformer] }]],
+    rehypePlugins: [rehypeSlug, [rehypeShiki, { ...SHIKI_OPTIONS, transformers: [labelTransformer] }]],
   });
   return <Content components={components} />;
 }

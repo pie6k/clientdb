@@ -1,6 +1,5 @@
-import "@fontsource-variable/instrument-sans";
 import { ArrowRight, ArrowUpRight, BookOpen } from "lucide-react";
-import type { Metadata, Viewport } from "next";
+import type { Metadata } from "next";
 import { GitHubIcon } from "../components/GitHubIcon";
 import { Api } from "../components/marketing/Api";
 import { Guide } from "../components/marketing/Guide";
@@ -8,6 +7,7 @@ import styles from "../components/marketing/Landing.module.css";
 import { Replica } from "../components/marketing/Replica";
 import { GITHUB_URL, SITE_DESCRIPTION } from "../components/site";
 import { ThemeToggle } from "../components/ThemeToggle";
+import { Wordmark } from "../components/Wordmark";
 
 export const metadata: Metadata = {
   title: { absolute: "clientdb — Postgres sync for TypeScript apps" },
@@ -15,31 +15,12 @@ export const metadata: Metadata = {
   alternates: { canonical: "/" },
 };
 
-export const viewport: Viewport = {
-  themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#fafbf9" },
-    { media: "(prefers-color-scheme: dark)", color: "#0c0f15" },
-  ],
-};
-
-function Wordmark() {
-  return (
-    <a href="#top" className={styles.brand} aria-label="clientdb home">
-      <svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true">
-        <ellipse cx="16" cy="7" rx="14" ry="5.5" />
-        <path d="M2 11q14 8 28 0v5c0 7.4-28 7.4-28 0ZM2 20q14 8 28 0v5c0 7.4-28 7.4-28 0Z" />
-      </svg>
-      clientdb
-    </a>
-  );
-}
-
 export default function Home() {
   return (
     <div className={styles.page}>
       <div className={styles.wrap}>
         <header id="top" tabIndex={-1}>
-          <Wordmark />
+          <Wordmark href="#top" />
           <nav aria-label="Main">
             <a href="#how-it-works">How it works</a>
             <a href="/docs">Docs</a>
@@ -70,7 +51,7 @@ export default function Home() {
           </section>
         </main>
         <footer>
-          <Wordmark />
+          <Wordmark href="#top" />
           <nav aria-label="Resources">
             <a href="/docs">Docs</a>
             <a href="/docs/swift">Swift</a>

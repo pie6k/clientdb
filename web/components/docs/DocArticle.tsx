@@ -72,8 +72,8 @@ function CopyPage({ markdown }: { markdown: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <Button
-      variant="outline"
-      size="xs"
+      variant="ghost"
+      size="sm"
       onClick={async () => {
         await navigator.clipboard.writeText(markdown);
         setCopied(true);
@@ -120,7 +120,8 @@ function TableOfContents({ headings }: { headings: Heading[] }) {
 
 const Layout = styled.div`
   ${theme.media.xl} {
-    ${theme.grid.columns(`minmax(0, 1fr) ${theme.size(56)}`).columnGap("region")}
+    ${theme.grid.columns("minmax(0, 1fr) 11.5rem")}
+    column-gap: ${theme.size(10)};
   }
 `;
 
@@ -130,41 +131,54 @@ const Article = styled.article`
   overflow-wrap: anywhere;
   padding-block: ${theme.size(10)} ${theme.size(16)};
   ${theme.media.belowLg} {
-    padding-top: ${theme.size(5)};
+    margin-inline: auto;
+    padding-top: ${theme.size(6)};
   }
 `;
 
 const Header = styled.header`
-  ${theme.flex.column.gap("inline")}
-  padding-bottom: ${theme.size(6)};
-  margin-bottom: ${theme.size(2)};
+  ${theme.flex.column.gap("related")}
+  padding-bottom: ${theme.size(7)};
+  margin-bottom: ${theme.size(6)};
   border-bottom: 1px solid ${theme.color.border};
 `;
 
 const HeaderRow = styled.div`
   ${theme.flex.alignCenter.justifyBetween.gap("inline")}
+  button {
+    margin-right: -10px;
+    cursor: pointer;
+    ${theme.color.textSecondary.asColor}
+    ${theme.state.hover(theme.color.brand.asColor)}
+  }
 `;
 
 const Eyebrow = styled.p`
-  ${theme.type.body.medium}
+  font-size: .9375rem;
+  font-weight: 550;
   ${theme.color.brand.asColor}
 `;
 
 const Title = styled.h1`
-  ${theme.type.display.balance}
-  font-size: clamp(2rem, 4vw, 2.6rem);
-  letter-spacing: -0.048em;
+  text-wrap: balance;
+  font-size: clamp(2.35rem, 4vw, 3.5rem);
+  font-weight: 550;
+  letter-spacing: -.056em;
+  line-height: 1.07;
 `;
 
 const Description = styled.p`
-  ${theme.type.lead.secondary.pretty}
-  font-size: 1.125rem;
+  text-wrap: pretty;
+  ${theme.color.textSecondary.asColor}
+  font-size: clamp(1.125rem, 1.5vw, 1.3125rem);
+  line-height: 1.5;
 `;
 
 /** Long-form docs typography: everything MDX emits that isn't a mapped component. */
 const Prose = styled.div`
-  ${theme.type.bodyLarge}
-  line-height: 1.75;
+  ${theme.color.textSecondary.asColor}
+  font-size: clamp(1.0625rem, 1.3vw, 1.125rem);
+  line-height: 1.65;
 
   & > * + * {
     margin-top: ${theme.size(5)};
@@ -173,6 +187,11 @@ const Prose = styled.div`
   & h2,
   & h3 {
     position: relative;
+    ${theme.color.text.asColor}
+    text-wrap: balance;
+    font-weight: 550;
+    letter-spacing: -.05em;
+    line-height: 1.15;
   }
   & h2, & h3, & .previous-heading {
     scroll-margin-top: ${theme.size(10)};
@@ -183,15 +202,12 @@ const Prose = styled.div`
     left: 0;
   }
   & h2 {
-    ${theme.type.title.tracking("tight")}
-    font-size: 1.5rem;
-    line-height: 1.3;
-    margin-top: ${theme.size(14)};
-    padding-top: ${theme.size(2)};
+    font-size: clamp(1.75rem, 2.4vw, 2.125rem);
+    margin-top: ${theme.size(12)};
   }
   & h3 {
-    ${theme.type.heading}
-    font-size: 1.125rem;
+    font-size: clamp(1.375rem, 1.75vw, 1.5rem);
+    letter-spacing: -.035em;
     margin-top: ${theme.size(10)};
   }
   & h2 + *,
@@ -200,14 +216,18 @@ const Prose = styled.div`
   }
 
   & p {
-    ${theme.type.bodyLarge.pretty}
-    line-height: 1.75;
+    max-width: 70ch;
+    text-wrap: pretty;
   }
   & strong {
     font-weight: 600;
   }
+  & :not(a) > strong {
+    ${theme.color.text.asColor}
+  }
   & a:not([data-slot]) {
     ${theme.color.brand.asColor}
+    font-weight: 540;
     text-decoration-line: underline;
     text-decoration-color: ${theme.color.brand.alpha(35)};
     text-underline-offset: 3px;
@@ -238,13 +258,12 @@ const Prose = styled.div`
   }
 
   & :not(pre) > code {
-    padding: 0.15em 0.4em;
-    border-radius: ${theme.radius.sm};
-    border: 1px solid ${theme.color.border};
-    ${theme.color.code.asBg}
     font-family: ${theme.font.mono};
-    font-size: 0.85em;
-    overflow-wrap: anywhere;
+    font-size: .91em;
+    letter-spacing: -.025em;
+  }
+  & :not(a, pre) > code {
+    ${theme.color.text.asColor}
   }
 
   & blockquote {
@@ -261,24 +280,16 @@ const Prose = styled.div`
   & [data-slot="code-frame"] {
     margin-block: ${theme.size(6)};
   }
-  & [data-has-title] span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    direction: rtl;
-  }
 
   & .data-flow {
     display: grid;
     grid-template-columns: 1fr 11% 1fr 11% 1fr;
     align-items: start;
     text-align: center;
-    padding-block: ${theme.size(5)};
-    ${theme.color.brandTint.asBg}
-    border-radius: ${theme.radius.lg};
-    border: 1px solid ${theme.color.brand.alpha(15)};
-    font-size: clamp(.75rem, 2vw, .93rem);
-    line-height: 1.5;
+    padding-block: ${theme.size(4)} ${theme.size(8)};
+    border-bottom: 1px solid ${theme.color.border};
+    font-size: clamp(.8125rem, 3.6vw, 1.0625rem);
+    line-height: 1.45;
   }
   & .data-flow span {
     display: block;
@@ -288,7 +299,7 @@ const Prose = styled.div`
   & .data-flow svg {
     display: block;
     width: 100%;
-    height: clamp(3rem, 13vw, 4rem);
+    height: clamp(3rem, 14vw, 5rem);
     margin-bottom: ${theme.size(2)};
     stroke: ${theme.color.brand};
     stroke-linejoin: round;
@@ -320,9 +331,12 @@ const Pager = styled.nav`
 
 const PagerLink = styled(Link)`
   ${theme.flex.column.gap("tight")}
-  ${theme.surface.panel.padding}
+  ${theme.color.raised.asBg}
+  padding: ${theme.inset.panel};
+  border-radius: ${theme.radius.lg};
+  border: 1px solid ${theme.color.border};
   ${theme.motion.transition("colors")}
-  ${theme.state.hover(`border-color: ${theme.color.brand.alpha(50)};`)}
+  ${theme.state.hover(`border-color: ${theme.color.brand.alpha(50)}; color: ${theme.color.brand};`)}
 
   &[data-direction="next"] {
     align-items: flex-end;
@@ -333,12 +347,12 @@ const PagerLink = styled(Link)`
 
 const PagerLabel = styled.span`
   ${theme.flex.alignCenter.gap("tight")}
-  ${theme.type.caption.secondary}
+  ${theme.type.body.secondary}
   ${theme.icon.size(theme.size(3.5))}
 `;
 
 const PagerTitle = styled.span`
-  ${theme.type.body.medium}
+  font-weight: 550;
 `;
 
 const Toc = styled.nav`
@@ -351,7 +365,7 @@ const Toc = styled.nav`
     align-self: start;
     max-height: calc(100vh - ${HEADER_HEIGHT});
     overflow-y: auto;
-    padding-block: ${theme.size(10)};
+    padding-block: ${theme.size(11)};
   }
 
   ul {
@@ -360,16 +374,18 @@ const Toc = styled.nav`
 `;
 
 const TocTitle = styled.p`
-  ${theme.type.caption.medium.uppercase.tracking("wide")}
-  ${theme.color.textSecondary.asColor}
+  font-weight: 600;
+  letter-spacing: -.025em;
   margin-bottom: ${theme.size(3)};
 `;
 
 const TocLink = styled.a`
   display: block;
-  padding-block: ${theme.size(0.5)};
-  ${theme.type.body.secondary}
-  font-size: 0.8125rem;
+  padding-block: ${theme.size(1)};
+  ${theme.color.textSecondary.asColor}
+  font-size: .9375rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
   ${theme.motion.transition("colors")}
   ${theme.state.hover(theme.color.text.asColor)}
 
@@ -378,6 +394,6 @@ const TocLink = styled.a`
   }
   &[data-active] {
     ${theme.color.brand.asColor}
-    font-weight: 500;
+    font-weight: 550;
   }
 `;

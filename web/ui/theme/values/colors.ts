@@ -3,6 +3,16 @@ export type ColorScheme = "light" | "dark";
 /** The attribute on `<html>` that switches the color scheme: `data-scheme="dark"`. */
 export const SCHEME_ATTRIBUTE = "data-scheme";
 
+/** Shared by the landing page, docs, and portalled controls such as search. */
+const paper = { light: "#fafbf9", dark: "#0c0f15" };
+const surface = { light: "#fff", dark: "#131821" };
+const ink = { light: "#14171a", dark: "#f2f4f8" };
+const rule = { light: "#d8dcd9", dark: "#303847" };
+const accent = { light: "#173df1", dark: "#809fff" };
+const onAccent = { light: "#fff", dark: "#081127" };
+const tint = { light: "#edf1ff", dark: "#182748" };
+const hover = { light: "#f6f8fc", dark: "#1d2433" };
+
 /**
  * Every color role, per scheme. A role names what a color is for, never what it looks like, so a scheme or a theme
  * changes the look by changing values here; components never branch on the scheme. The values started as shadcn's
@@ -14,33 +24,35 @@ export const SCHEME_ATTRIBUTE = "data-scheme";
  */
 export const COLOR_ROLES = {
   /** The page. */
-  canvas: { light: "oklch(1 0 0)", dark: "oklch(0.145 0 0)" },
+  canvas: paper,
   /** Cards and other surfaces raised off the page. */
-  raised: { light: "oklch(1 0 0)", dark: "oklch(0.205 0 0)" },
+  raised: surface,
   /** Popovers, menus and other floating surfaces. */
-  overlay: { light: "oklch(1 0 0)", dark: "oklch(0.205 0 0)" },
+  overlay: surface,
   /** Wells, placeholders and quiet fills set into a surface. */
-  sunken: { light: "oklch(0.97 0 0)", dark: "oklch(0.269 0 0)" },
+  sunken: hover,
   /** Behind a modal: dims the page. */
   scrim: { light: "oklch(0 0 0 / 50%)", dark: "oklch(0 0 0 / 50%)" },
 
-  text: { light: "oklch(0.145 0 0)", dark: "oklch(0.985 0 0)" },
+  text: ink,
   /** Supporting text: descriptions, metadata, placeholders' neighbors. */
-  textSecondary: { light: "oklch(0.556 0 0)", dark: "oklch(0.708 0 0)" },
+  textSecondary: { light: "#4c5158", dark: "#b6becb" },
+  muted: { light: "#666e78", dark: "#929cac" },
+  control: { light: "#858b96", dark: "#778499" },
 
-  border: { light: "oklch(0.922 0 0)", dark: "oklch(1 0 0 / 10%)" },
-  /** The edge of inputs and outlined controls, a touch stronger than `border` in the dark. */
-  borderControl: { light: "oklch(0.922 0 0)", dark: "oklch(1 0 0 / 15%)" },
+  border: rule,
+  borderControl: rule,
 
   /** The primary action and selection. */
-  accent: { light: "oklch(0.205 0 0)", dark: "oklch(0.922 0 0)" },
-  onAccent: { light: "oklch(0.985 0 0)", dark: "oklch(0.205 0 0)" },
+  accent,
+  accentHover: { light: "#0e2abb", dark: "#a2b9ff" },
+  onAccent,
   /** Secondary actions: a quiet solid fill. */
-  neutral: { light: "oklch(0.97 0 0)", dark: "oklch(0.269 0 0)" },
-  onNeutral: { light: "oklch(0.205 0 0)", dark: "oklch(0.985 0 0)" },
+  neutral: hover,
+  onNeutral: ink,
   /** The hovered or highlighted item of a menu, list or ghost control. */
-  highlight: { light: "oklch(0.97 0 0)", dark: "oklch(0.269 0 0)" },
-  onHighlight: { light: "oklch(0.205 0 0)", dark: "oklch(0.985 0 0)" },
+  highlight: tint,
+  onHighlight: accent,
 
   /** Destructive text, icons and borders. */
   danger: { light: "oklch(0.577 0.245 27.325)", dark: "oklch(0.704 0.191 22.216)" },
@@ -52,11 +64,11 @@ export const COLOR_ROLES = {
   onDanger: { light: "oklch(1 0 0)", dark: "oklch(1 0 0)" },
 
   /** The border a focused control takes. */
-  focus: { light: "oklch(0.708 0 0)", dark: "oklch(0.556 0 0)" },
+  focus: { light: "#6378ce", dark: "#89a6ff" },
   /** The ring around a focused control. */
   focusRing: {
-    light: "color-mix(in oklab, oklch(0.708 0 0) 50%, transparent)",
-    dark: "color-mix(in oklab, oklch(0.556 0 0) 50%, transparent)",
+    light: "color-mix(in oklab, #6378ce 50%, transparent)",
+    dark: "color-mix(in oklab, #89a6ff 50%, transparent)",
   },
   /** The ring around an invalid control. */
   focusRingDanger: {
@@ -65,12 +77,12 @@ export const COLOR_ROLES = {
   },
 
   /** The fill of inputs, selects and textareas. */
-  field: { light: "transparent", dark: "color-mix(in oklab, oklch(1 0 0 / 15%) 30%, transparent)" },
+  field: surface,
   /** Outlined buttons at rest and hovered. */
-  outline: { light: "oklch(1 0 0)", dark: "color-mix(in oklab, oklch(1 0 0 / 15%) 30%, transparent)" },
-  outlineHover: { light: "oklch(0.97 0 0)", dark: "color-mix(in oklab, oklch(1 0 0 / 15%) 50%, transparent)" },
+  outline: surface,
+  outlineHover: tint,
   /** Ghost buttons hovered. */
-  ghostHover: { light: "oklch(0.97 0 0)", dark: "color-mix(in oklab, oklch(0.269 0 0) 50%, transparent)" },
+  ghostHover: tint,
   /** Select triggers hovered: only the dark scheme's translucent field lightens. */
   fieldHover: { light: "transparent", dark: "color-mix(in oklab, oklch(1 0 0 / 15%) 50%, transparent)" },
   /** A chosen option's tint, behind a selected choice card. */
@@ -110,15 +122,12 @@ export const COLOR_ROLES = {
   knob: { light: "oklch(1 0 0)", dark: "oklch(1 0 0)" },
 
   /** clientdb's brand: highlights, diagrams, the active docs link. */
-  brand: { light: "oklch(0.546 0.245 262.881)", dark: "oklch(0.707 0.165 254.624)" },
-  onBrand: { light: "oklch(0.985 0 0)", dark: "oklch(0.145 0 0)" },
+  brand: accent,
+  onBrand: onAccent,
   /** A quiet tint of the brand behind callouts and selected rows. */
-  brandTint: {
-    light: "color-mix(in oklab, oklch(0.546 0.245 262.881) 8%, transparent)",
-    dark: "color-mix(in oklab, oklch(0.707 0.165 254.624) 14%, transparent)",
-  },
+  brandTint: tint,
   /** Code blocks and inline code. */
-  code: { light: "oklch(0.985 0 0)", dark: "oklch(0.18 0 0)" },
+  code: surface,
   /** Something to watch out for. */
   warning: { light: "oklch(0.666 0.179 58.318)", dark: "oklch(0.828 0.189 84.429)" },
 

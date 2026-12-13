@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import type { ReactNode } from "react";
 import styled from "styled-components";
-import { Button } from "../ui/components/Button";
 import { theme } from "../ui/theme";
 import { GitHubIcon } from "./GitHubIcon";
 import { SearchButton } from "./SearchDialog";
@@ -12,7 +12,7 @@ import { ThemeToggle } from "./ThemeToggle";
 import { Wordmark } from "./Wordmark";
 
 /** The header's height, which in-page anchors scroll clear of. */
-export const HEADER_HEIGHT = theme.size(14);
+export const HEADER_HEIGHT = "var(--header-height)";
 
 const NAV_LINKS = [
   { href: "/docs", label: "Docs" },
@@ -21,28 +21,28 @@ const NAV_LINKS = [
   { href: "/docs/public-api-overview", label: "API reference" },
 ];
 
-export function SiteHeader({ wide = false }: { wide?: boolean }) {
+export function SiteHeader({ menu }: { menu?: ReactNode }) {
   const pathname = usePathname();
+  const inDocs = pathname.startsWith("/docs/") && !NAV_LINKS.some(({ href }) => pathname === href);
   return (
     <Bar>
       <SkipLink href="#main">Skip to content</SkipLink>
-      <Inner data-wide={wide || undefined}>
+      <Inner>
         <Wordmark />
-        <Nav aria-label="Main" data-home={pathname === "/" || undefined}>
+        <Nav aria-label="Main">
           {NAV_LINKS.map(({ href, label }) => (
-            <NavLink key={href} href={href} data-active={pathname === href || undefined}>
+            <NavLink key={href} href={href} aria-current={pathname === href ? "page" : inDocs && href === "/docs" ? "location" : undefined}>
               {label}
             </NavLink>
           ))}
         </Nav>
         <Actions>
           <SearchButton />
+          <GitHub href={GITHUB_URL} target="_blank" rel="noreferrer" aria-label="clientdb on GitHub">
+            <GitHubIcon /><span>GitHub</span>
+          </GitHub>
           <ThemeToggle />
-          <Button variant="ghost" size="icon-sm" asChild>
-            <a href={GITHUB_URL} target="_blank" rel="noreferrer" aria-label="clientdb on GitHub">
-              <GitHubIcon />
-            </a>
-          </Button>
+          {menu}
         </Actions>
       </Inner>
     </Bar>
@@ -53,61 +53,61 @@ const Bar = styled.header`
   position: sticky;
   top: 0;
   z-index: ${theme.z.sticky};
-  border-bottom: 1px solid ${theme.color.border.alpha(70)};
-  ${theme.color.canvas.alpha(80).asBg}
-  backdrop-filter: saturate(1.8) blur(${theme.size(3)});
+  ${theme.color.canvas.asBg}
 `;
 
 const Inner = styled.div`
-  ${theme.flex.alignCenter.gap("section")}
+  ${theme.flex.alignCenter}
+  gap: clamp(24px, 4vw, 64px);
   height: ${HEADER_HEIGHT};
-  width: 100%;
-  max-width: ${theme.container.page};
+  width: var(--site-width);
   margin-inline: auto;
-  padding-inline: ${theme.inset.page};
+  border-bottom: 1px solid ${theme.color.border};
+  font-weight: 550;
 
-  &[data-wide] {
-    max-width: ${theme.size(360)};
-  }
+  ${theme.media.belowLg} { gap: ${theme.gap.inline}; }
 `;
 
 const Nav = styled.nav`
   display: none;
-  gap: ${theme.gap.tight};
+  gap: clamp(20px, 2.3vw, 32px);
 
-  ${theme.media.md} {
+  ${theme.media.lg} {
     display: flex;
-  }
-  ${theme.media.belowMd} {
-    &[data-home] {
-      display: flex;
-      a:not(:first-child) { display: none; }
-    }
   }
 `;
 
 const NavLink = styled(Link)`
-  ${theme.control.sm.layout.height.paddingX.radius}
-  ${theme.type.body.secondary}
+  ${theme.flex.alignCenter}
+  min-height: 44px;
   ${theme.motion.transition("colors")}
-  ${theme.state.hover(theme.color.text.asColor)}
+  ${theme.state.hover(theme.color.brand.asColor)}
 
-  &[data-active] {
-    ${theme.color.text.asColor}
-    font-weight: 500;
-  }
-  &:focus-visible {
-    outline: 2px solid ${theme.color.focus};
-    outline-offset: 2px;
+  &[aria-current] {
+    ${theme.color.brand.asColor}
   }
 `;
 
 const Actions = styled.div`
-  ${theme.flex.alignCenter.gap("tight")}
+  ${theme.flex.alignCenter}
+  gap: 22px;
   margin-left: auto;
+  margin-right: -10px;
 
-  & > button:first-child {
-    margin-right: ${theme.gap.inline};
+  ${theme.media.belowLg} { gap: 6px; }
+  ${theme.media.belowSm} { gap: 0; }
+`;
+
+const GitHub = styled.a`
+  ${theme.flex.alignCenter.gap("inline")}
+  min-height: 44px;
+  ${theme.icon.size("1.15em")}
+  ${theme.state.hover(theme.color.brand.asColor)}
+
+  ${theme.media.belowMd} {
+    width: 40px;
+    justify-content: center;
+    span { display: none; }
   }
 `;
 

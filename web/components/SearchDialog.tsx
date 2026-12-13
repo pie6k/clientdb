@@ -132,20 +132,26 @@ function groupBySection(entries: SearchEntry[]) {
 
 const Trigger = styled.button`
   ${theme.flex.alignCenter.gap("inline")}
-  ${theme.field.sm.height.paddingX.radius}
-  width: ${theme.size(56)};
+  ${theme.field.md.paddingX.radius}
+  height: 40px;
+  width: clamp(12rem, 19vw, 17rem);
   border: 1px solid ${theme.color.borderControl};
   ${theme.color.field.asBg}
-  ${theme.type.body.secondary}
-  ${theme.icon.size(theme.size(4))}
+  ${theme.color.textSecondary.asColor}
+  font-size: .9375rem;
+  font-weight: 450;
+  ${theme.icon.size("18px")}
   cursor: pointer;
   ${theme.motion.transition("colors")}
   ${theme.state.hover(`border-color: ${theme.color.focus};`)}
   ${theme.state.focusRing}
 
   ${theme.media.belowMd} {
-    width: ${theme.size(8)};
+    width: 40px;
     padding-inline: 0;
+    border: none;
+    ${theme.color.text.asColor}
+    ${theme.color.ghost.interactive.asBg}
     justify-content: center;
   }
 `;
@@ -175,6 +181,7 @@ const ResultText = styled.span`
 
 const ResultTitle = styled.span`
   ${theme.type.body.medium.ellipsis}
+  font-size: .9375rem;
 `;
 
 const ResultSection = styled.span`
@@ -183,4 +190,5 @@ const ResultSection = styled.span`
 
 const ResultSnippet = styled.span`
   ${theme.type.caption.secondary.ellipsis}
+  font-size: .8125rem;
 `;

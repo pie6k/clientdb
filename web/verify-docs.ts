@@ -90,12 +90,36 @@ try {
     await page.waitForURL(origin + href);
   }
 
-  for (const width of [1440, 390]) {
+  const siteStyles = () => page.evaluate(async () => {
+    await document.fonts.ready;
+    const brand = document.querySelector('header a[aria-label="clientdb home"]')!;
+    const frame = document.querySelector('[data-slot="code-frame"]')!;
+    const code = getComputedStyle(frame.querySelector("pre")!);
+    return {
+      paper: getComputedStyle(document.body).backgroundColor,
+      ink: getComputedStyle(document.querySelector("h1")!).color,
+      face: getComputedStyle(document.querySelector("h1")!).fontFamily,
+      accent: getComputedStyle(brand.querySelector("svg")!).color,
+      wordmark: getComputedStyle(brand).font,
+      position: brand.getBoundingClientRect().toJSON(),
+      panel: getComputedStyle(frame).backgroundColor,
+      code: [code.fontFamily, code.fontSize, code.lineHeight],
+    };
+  });
+  for (const width of [1440, 1024, 390]) {
     await page.setViewportSize({ width, height: 844 });
     for (const scheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
+      await page.goto(origin, { waitUntil: "networkidle" });
+      const landing = await siteStyles();
+      assert.match(landing.face, /Instrument Sans/);
       await page.goto(`${origin}/docs`, { waitUntil: "networkidle" });
       assert.equal(await page.locator("html").getAttribute("data-scheme"), scheme);
+      assert.deepEqual(await siteStyles(), landing, `Landing and docs differ at ${width}px in ${scheme}`);
+      const frame = page.locator('[data-slot="code-frame"]').first();
+      await frame.getByRole("button", { name: "Copy code" }).click();
+      await frame.getByRole("button", { name: "Copied" }).waitFor();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), await frame.locator("pre").textContent());
       if (width === 390) await page.getByRole("button", { name: "Menu" }).click();
       await page.locator('#docs-nav a[href="/docs/try"]').click();
       await page.waitForURL(`${origin}/docs/try`);
@@ -103,11 +127,15 @@ try {
       await page.getByRole("button", { name: "Copied" }).waitFor();
       assert.match(await page.evaluate(() => navigator.clipboard.readText()), /await edit.confirmed/);
       await page.getByRole("button", { name: "Search docs" }).click();
-      await page.getByPlaceholder("Search the docs…").fill("syncIntervalMs");
+      const input = page.getByPlaceholder("Search the docs…");
+      if (width === 390) assert.ok(await input.evaluate((el) => parseFloat(getComputedStyle(el).fontSize) >= 16));
+      await input.fill("syncIntervalMs");
       await page.getByRole("option").filter({ hasText: "Network and scheduling" }).first().click();
       await page.waitForURL(`${origin}/docs/reference/client#network-and-scheduling`);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-      const meaning = page.locator("tr").filter({ hasText: "syncIntervalMs" }).locator("td").last();
+      const row = page.locator("tr").filter({ hasText: "syncIntervalMs" });
+      assert.equal(await row.locator("code").first().evaluate((el) => el.getClientRects().length), 1);
+      const meaning = row.locator("td").last();
       assert.equal(await meaning.getAttribute("data-column"), "Meaning");
       assert.ok(await meaning.evaluate((cell) => cell.getBoundingClientRect().right <= innerWidth));
     }

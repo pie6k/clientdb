@@ -1,8 +1,10 @@
+import "@fontsource-variable/instrument-sans";
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { COLOR_SCHEME_SCRIPT } from "../components/colorScheme";
 import { Providers } from "../components/Providers";
 import { SITE_DESCRIPTION, SITE_URL } from "../components/site";
+import { COLOR_ROLES } from "../ui/theme/values/colors";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
@@ -15,8 +17,8 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
-    { media: "(prefers-color-scheme: dark)", color: "#0a0a0a" },
+    { media: "(prefers-color-scheme: light)", color: COLOR_ROLES.canvas.light },
+    { media: "(prefers-color-scheme: dark)", color: COLOR_ROLES.canvas.dark },
   ],
 };
 
