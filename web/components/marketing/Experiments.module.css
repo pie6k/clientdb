@@ -163,7 +163,7 @@
 .devices .foot { margin-top: auto; }
 .refusal { justify-content: center; column-gap: 24px; }
 .refusal span:empty { position: absolute; }
-.outcome { justify-content: center; color: var(--body); min-height: 32px; }
+.outcome { justify-content: center; color: var(--ink); min-height: 32px; font-weight: 550; }
 .actions { justify-content: center; }
 .actions button { flex: 1 0 auto; max-width: 100%; }
 .transaction {
@@ -209,11 +209,35 @@
 .trace li { color: var(--ink); border-left: 2px solid var(--accent); padding-left: 10px; }
 
 @container (width < 620px) {
-  .devices { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .trace { min-height: 134px; padding-block: 10px; }
+  .task { min-height: 72px; }
+  .devices { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .controls { justify-content: center; }
-  .devices .rows { padding-bottom: 8px; }
-  .devices label { min-height: 44px; }
-  .devices .foot { min-height: 44px; padding-block: 4px; }
+  .devices .window {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    font-size: .94rem;
+  }
+  .devices .bar, .devices .project { display: contents; }
+  .devices .bar > strong { padding-left: var(--pad); }
+  .devices .project > span:first-child { display: none; }
+  .devices .count { grid-column: 2; grid-row: 1; padding-inline: 10px; }
+  .devices .count strong { font-size: .9rem; }
+  .devices .bar > :last-child { margin: 5px var(--pad) 5px 0; font-size: .88rem; }
+  .devices .rows, .devices .foot { grid-column: 1 / -1; border-top: 1px solid var(--rule); }
+  .devices .rows { padding-block: 2px; }
+  .devices label { min-height: 32px; padding-block: 3px; }
+  [data-experiment="offline"] .devices .window:first-child label { min-height: 44px; }
+  .devices .foot { min-height: 36px; padding-block: 0; font-size: .88rem; }
+  .devices .bar > span { min-height: 30px; }
+  .devices .bar > strong { min-height: 40px; }
+  .refusal { row-gap: 0; font-size: .9rem; text-align: center; }
+  .actions button { font-size: .88rem; }
+  .transaction { padding-block: 12px; gap: 5px; }
+  .copies > div { padding-block: 12px; }
+  .copies .rows { padding-block: 6px; }
+  .copies label { min-height: 40px; padding-block: 4px; }
 }
 @container (width < 390px) {
   .experiment button, .choices label { padding-inline: 9px; }
@@ -231,6 +255,16 @@
   }
   .local .label, .local .count { margin-block: 0; }
   .local label { min-height: 62px; }
+  .copies .rows { font-size: .875rem; }
+  .devices .bar > span { min-height: 24px; }
+  .task { gap: 2px 8px; }
+  .trace strong { font-size: .8125rem; }
+  .outcome { font-size: .91rem; }
+  .devices .bar > button svg { display: none; }
+}
+@container (width < 310px) {
+  .devices .bar > strong svg { display: none; }
+  .devices .count { padding-inline: 6px; }
   .copies { grid-template-columns: minmax(0, 1fr); }
   .copies > div {
     display: grid;
@@ -241,8 +275,6 @@
   .copies > div + div { border-left: 0; border-top: 1px solid var(--rule); }
   .copies .rows { grid-column: 1 / -1; grid-row: 2; padding: 6px 0 0; }
   .copies label { min-height: 44px; padding-block: 4px; }
-  .task { gap: 2px 8px; }
-  .trace strong { font-size: .8125rem; }
 }
 @container (width < 330px) {
   .task { display: grid; grid-template-columns: minmax(0, 1fr) 40%; }

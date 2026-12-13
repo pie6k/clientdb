@@ -1,5 +1,5 @@
 import {
-  ArrowLeftRight, ArrowRight, Check, CheckSquare2, Database, FileCode2, Link2, Minus, Plus,
+  ArrowLeftRight, ArrowRight, Check, Database, FileCode2, Link2, ListTodo, Minus, Plus,
   ShieldCheck, Table2, UserRound, Users, Wifi, type LucideIcon,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -211,7 +211,7 @@ export function ClientView() {
         <Source file={file} flash={file === "checklist" ? edits : 0}>
           <Choice label="Client example" options={[["checklist", "Checklist"], ["db", "Client"], ["provider", "React setup"]]} value={file} onChange={setFile} />
         </Source>
-        <p className={setup.hint}>Create the client once with your schema. The checklist edits a task and the sidebar counts the remaining open tasks in Website.</p>
+        <p className={setup.hint}>Create one browser client to edit tasks and count the open ones in Website.</p>
       </div>
       <div className={styles.preview}><LiveQueries offline={false} onEdit={() => setEdits((value) => value + 1)} /></div>
     </>
@@ -246,12 +246,14 @@ export function Comparison() {
             </li>
           ))}
         </ul>
-        <p className={setup.hint}><b>Kept:</b> your UI, Postgres, migrations, sign-in, server rules, validation, jobs and side effects. Keep custom operations where you need them.</p>
+        <p className={setup.hint}><b>Kept:</b> UI, Postgres, migrations, sign-in, server rules, validation, jobs, side effects and custom operations.</p>
       </div>
       <div className={styles.preview}>
         <div className={setup.window}>
-          <strong><CheckSquare2 size={18} />Website <span>2 open</span></strong>
-          {["Update docs", "Publish package"].map((task) => <div className={setup.task} key={task}><span />{task}</div>)}
+          <strong><ListTodo size={18} />Website <span>2 open</span></strong>
+          <ul>
+            {["Update docs", "Publish package"].map((task) => <li className={setup.task} key={task}>{task}</li>)}
+          </ul>
           <p role="status">{after ? "One sync route. The list and count read the same local tasks." : "This app fetches the list and the count separately."}</p>
         </div>
       </div>

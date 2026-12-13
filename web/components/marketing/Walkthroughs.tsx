@@ -27,19 +27,19 @@ export function Walkthroughs({ sources, roles }: { sources: Sources; roles: type
   return (
     <SourceContext.Provider value={sources}>
       <Walkthrough id="how-it-works" title="How it works"
-        intro="Choose which Postgres tables to sync and who can edit them. One route keeps a local copy up to date. Your components read and edit that copy."
+        intro={<>The checklist and sidebar read the same local copy. When Maya <a href="#client">checks off “Update docs”</a>, the sidebar goes from <strong>2 open</strong> to <strong>1 open</strong> before the server replies.</>}
         scenes={[
           {
             id: "schema", aliases: ["relations"], label: "Schema", icon: Database,
             title: "Start with your Postgres tables.",
-            description: "Already have tables? Keep them. Starting fresh? Define your models in TypeScript and clientdb can create the tables.",
+            description: "Keep existing tables or let clientdb create new ones from TypeScript models.",
             outcome: "One relation links a task to its project and the project back to its tasks.",
             docs: ["/docs/schema", "Define a schema"], notice: illustration, body: <Schema />,
           },
           {
             id: "permissions", label: "Permissions", icon: ShieldCheck,
             title: "Decide who can read and edit.",
-            description: "Members can see the checklist, change a title and check a box. Only admins get the invite code.",
+            description: "Members can rename tasks and check boxes. Only admins get the invite code.",
             outcome: "A non-member receives neither the project nor its tasks.",
             docs: ["/docs/server/permissions", "Define permissions"], notice: illustration, body: <Permissions roles={roles} />,
           },
@@ -53,13 +53,13 @@ export function Walkthroughs({ sources, roles }: { sources: Sources; roles: type
           {
             id: "client", aliases: ["views"], label: "Client", icon: CheckSquare2,
             title: "Check a box. Watch the count.",
-            description: "Create one client in the browser. The list and sidebar read the same local tasks, so both update before the server replies.",
+            description: "The list and sidebar read the same local tasks. Both update before the server replies.",
             outcome: "Checking Update docs takes the Website project from two open tasks to one.",
             docs: ["/docs/client/reactivity", "Build reactive views"], notice: simulation, body: <ClientView />,
           },
           {
             id: "what-goes-away", label: "What goes away", icon: ListMinus,
-            title: "Keep the feature. Drop the extra routes.",
+            title: "Drop the extra routes.",
             description: "You still write the filter and the edit. You don’t need a separate API for each one.",
             outcome: "The shared sync route replaces this checklist’s list, count and update endpoints. Your authorization and business rules stay on the server.",
             docs: ["/docs/quick-start", "Build a checklist with Postgres"], notice: "Illustration · one checklist implementation", body: <Comparison />,
@@ -71,7 +71,7 @@ export function Walkthroughs({ sources, roles }: { sources: Sources; roles: type
           {
             id: "sql", aliases: ["server"], label: "SQL", icon: SquareTerminal,
             title: "Change a row in SQL. Watch the app update.",
-            description: "A Postgres trigger records the change in the same transaction. After commit, clientdb syncs it to people who can see it.",
+            description: "A Postgres trigger records the change. Only committed edits sync. Each run starts with two open tasks.",
             outcome: "Both teammates see one open task after sync. A rolled-back update leaves both at two.",
             docs: ["/docs/server/postgres", "Set up Postgres"], notice: `${simulation} · No SQL runs here.`, body: <Sql />,
           },
@@ -85,26 +85,36 @@ export function Walkthroughs({ sources, roles }: { sources: Sources; roles: type
           {
             id: "offline", aliases: ["writes"], label: "Offline", icon: WifiOff,
             title: "Keep editing offline.",
-            description: "Your laptop shows the edit now. Your teammate sees it after you reconnect and the server accepts it.",
+            description: "Maya sees her edit now. Sam sees it once she reconnects and the server accepts it.",
             outcome: "Maya sees one open task while Sam still sees two. When the edit syncs, both see one.",
-            docs: ["/docs/storage", "Keep edits across reloads"], notice: simulation,
+            docs: ["/docs/storage", "Offline storage"], notice: simulation,
             body: <div className={styles.wide}>
               <LiveQueries offline />
-              <p className={styles.aside}>This demo resets on reload. In your app, IndexedDB can keep saved edits between visits. It doesn’t cache the app itself.</p>
+              <p className={styles.aside}>This demo resets on reload. IndexedDB can save edits between visits, not the app itself.</p>
             </div>,
           },
           {
             id: "conflicts", label: "Conflicts", icon: GitMerge,
             title: "What if both people edit the same task?",
-            description: "When the server accepts both edits, changes to different fields survive. For the same field, the last change the server commits wins.",
-            outcome: "Checking and renaming a task both work. Two new titles don’t merge, and device clocks don’t choose the winner.",
+            description: "Maya checks off “Update docs” or renames it. Sam renames it. Try either save order.",
+            outcome: "Different fields survive. For the same field, the last change the server commits wins.",
             docs: ["/docs/try", "Run two clients locally"], notice: simulation,
             body: <div className={styles.wide}>
               <Conflicts />
-              <p className={styles.aside}>The server doesn’t combine text or compare device clocks.</p>
             </div>,
           },
-        ]} />
+        ]}>
+        <div className={styles.takeaways}>
+          <div>
+            <a href="#offline"><WifiOff />Offline edits <ArrowRight /></a>
+            <p>Maya checks a box offline. If the server refuses the edit when she reconnects, the checkmark disappears. Sam never sees it.</p>
+          </div>
+          <div>
+            <a href="#conflicts"><GitMerge />Conflicting edits <ArrowRight /></a>
+            <p>A checkmark and a new title both survive. For two titles, the last one the server commits wins. Device clocks don’t decide.</p>
+          </div>
+        </div>
+      </Walkthrough>
     </SourceContext.Provider>
   );
 }
@@ -114,14 +124,15 @@ function Sql() {
   return (
     <>
       <div className={styles.left}>
-        <Source reveal={trigger} file={trigger ? "trigger" : "sql"} />
-        <div className={styles.explain}>
-          <button type="button" aria-pressed={trigger} onClick={() => setTrigger(!trigger)}>
+        <Source reveal={trigger} file={trigger ? "trigger" : "sql"}>
+          <button className={styles.trigger} type="button" aria-pressed={trigger} onClick={() => setTrigger(!trigger)}>
             {trigger ? "Show the update" : "Show the trigger"}
           </button>
+        </Source>
+        <div className={styles.explain}>
           <p>{trigger
             ? "Setup installs this trigger on the synced table. Postgres rolls back the capture if the transaction fails."
-            : "Trusted SQL writes directly to Postgres. Client write rules don’t run here, but read permissions still decide who sees the result."}</p>
+            : "SQL bypasses client write rules. Read permissions still decide who sees the result."}</p>
         </div>
       </div>
       <div className={styles.preview}><SqlExperiment /></div>
@@ -147,7 +158,18 @@ function Loading() {
   );
 }
 
-function Walkthrough({ id, title, intro, scenes }: { id: string; title: string; intro: string; scenes: Scene[] }) {
+// A reader can reach an action before the rest of the demo has scrolled into view.
+// Move only as far as needed, without inheriting the docs' sticky-header offset.
+function reveal(element: HTMLElement) {
+  const { top, bottom } = element.getBoundingClientRect();
+  if (top >= 12 && bottom <= window.innerHeight - 12) return;
+  const offset = top < 12 ? top - 12 : Math.min(top - 12, bottom + 12 - window.innerHeight);
+  window.scrollBy({ top: offset, behavior: "instant" });
+}
+
+function Walkthrough({ id, title, intro, scenes, children }: {
+  id: string; title: string; intro: ReactNode; scenes: Scene[]; children?: ReactNode;
+}) {
   const [index, setIndex] = useState(0);
   const [visited, setVisited] = useState(() => new Set([0]));
   const [resets, setResets] = useState<Record<string, number>>({});
@@ -158,9 +180,9 @@ function Walkthrough({ id, title, intro, scenes }: { id: string; title: string; 
   function select(next: number, focus: boolean) {
     setVisited((seen) => seen.has(next) ? seen : new Set([...seen, next]));
     setIndex(next);
-    if (focus) requestAnimationFrame(() => {
-      heading.current?.focus({ preventScroll: true });
-      panel.current?.scrollIntoView({ block: "start" });
+    requestAnimationFrame(() => {
+      if (focus) heading.current?.focus({ preventScroll: true });
+      if (panel.current) reveal(panel.current);
     });
   }
 
@@ -181,7 +203,15 @@ function Walkthrough({ id, title, intro, scenes }: { id: string; title: string; 
   }
 
   return (
-    <section className={styles.section} aria-labelledby={id}>
+    <section className={styles.section} aria-labelledby={id} onClick={(event) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const link = (event.target as Element).closest<HTMLAnchorElement>('a[href^="#"]');
+      if (!link) return;
+      const next = scenes.findIndex((scene) => `#${scene.id}` === link.hash);
+      if (next < 0) return;
+      event.preventDefault();
+      change(next, !link.closest('[role="navigation"]'));
+    }}>
       <div className={styles.lead}>
         <h2 id={id} tabIndex={-1}>{title}</h2>
         <p>{intro}</p>
@@ -189,11 +219,7 @@ function Walkthrough({ id, title, intro, scenes }: { id: string; title: string; 
       <div className={styles.deck} ref={panel}>
         <div className={styles.outline} role="navigation" aria-label={`${title} topics`}>
           {scenes.map(({ id, label, icon: Icon }, position) => (
-            <a key={id} href={`#${id}`} aria-current={position === index ? "step" : undefined} onClick={(event) => {
-              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-              event.preventDefault();
-              change(position, false);
-            }}>
+            <a key={id} href={`#${id}`} aria-current={position === index ? "step" : undefined}>
               <Icon size={18} aria-hidden />{label}
             </a>
           ))}
@@ -217,7 +243,11 @@ function Walkthrough({ id, title, intro, scenes }: { id: string; title: string; 
               <a href={scene.docs[0]}>{scene.docs[1]} <ArrowUpRight /></a>
             </div>
             {visited.has(position) && (
-              <div key={resets[scene.id] ?? 0} className={styles.stage}>
+              <div key={resets[scene.id] ?? 0} className={styles.stage} onClick={(event) => {
+                const action = (event.target as Element).closest("button, input");
+                const experiment = action?.closest<HTMLElement>("[data-experiment]");
+                if (experiment) requestAnimationFrame(() => reveal(experiment));
+              }}>
                 {scene.body}
               </div>
             )}
@@ -241,6 +271,7 @@ function Walkthrough({ id, title, intro, scenes }: { id: string; title: string; 
           <button type="button" disabled={index === scenes.length - 1} onClick={() => change(index + 1)}>Next<ArrowRight size={17} /></button>
         </div>
       </div>
+      {children}
     </section>
   );
 }

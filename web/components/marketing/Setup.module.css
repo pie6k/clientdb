@@ -18,7 +18,7 @@
   min-height: 44px;
   border-radius: 7px;
 }
-.starting button:hover { color: var(--accent-hover); }
+.starting button:not(.action):hover { color: var(--accent-hover); }
 .starting .action, .link .action, .route .action {
   padding-inline: 16px;
   color: var(--on-accent);
@@ -148,13 +148,24 @@
 .diff svg { flex-shrink: 0; }
 .task { padding: 16px 20px; }
 .task + .task { border-top: 1px solid var(--rule); }
-.task span { height: 17px; width: 17px; border: 1px solid var(--control); border-radius: 4px; }
+.task::before { content: ""; width: 6px; height: 6px; background: var(--control); border-radius: 50%; }
 @keyframes connect { from { stroke-dashoffset: 320; } }
 @keyframes replace { from { opacity: 0; transform: translateX(-4px); } }
 @media (max-width: 800px) {
   .starting:first-child { order: -2; }
   .starting:first-child select { width: fit-content; field-sizing: content; }
   .alternate { font-size: .875rem; }
+  .starting { padding-block: 2px; }
+  .hint { padding-block: 8px; font-size: .89rem; }
+  .task, .window > strong, .window p { padding-block: 9px; }
+  .window ul { display: flex; flex-wrap: wrap; padding-inline: 12px; gap: 0 16px; }
+  .window .task { padding-inline: 0; border: 0; font-size: .9rem; }
+  .window p { font-size: .9rem; }
+  .diff { padding-block: 2px; }
+  .diff li { min-height: 32px; padding-block: 5px; }
+  .diff span { font-size: .84rem; }
+  .diff code, .diff span { gap: 4px; }
+  .diff svg { width: 12px; }
 }
 @media (max-width: 1020px) {
   .starting > span { display: none; }
@@ -171,7 +182,10 @@
   .model strong { gap: 5px; font-size: .86rem; padding: 7px; }
   .model code { font-size: .72rem; padding-inline: 7px; }
   .graph > div { gap: 20px; }
-  .link { display: grid; text-align: center; margin-top: 18px; }
-  .link span { font-size: .91rem; }
-  .diff code { font-size: .8rem; }
+  .link { margin-top: 12px; }
+  .link .action { min-width: 126px; padding-inline: 7px; }
+  .diff code { font-size: .77rem; letter-spacing: -.03em; }
+}
+@media (max-width: 359px) {
+  .link { display: grid; text-align: center; }
 }
