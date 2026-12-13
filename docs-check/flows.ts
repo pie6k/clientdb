@@ -6,11 +6,10 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import pg from "pg";
 import { createTestClient } from "@clientdb/client/testing";
 import { compilePlan, defineModelRules, definePermissions, type RuleSet } from "@clientdb/server";
 import { testEngine } from "@clientdb/server/testing";
-import { markdownSnippets } from "./check";
+import { isolated, markdownSnippets } from "./check";
 
 const directory = join(import.meta.dirname, ".out/flows");
 mkdirSync(directory, { recursive: true });
@@ -91,24 +90,6 @@ const grants = [policy(roles.projectRules, search.todoRules), policy(roles.proje
 const prismaSearch = await load("prismaSearch", snippet("client/queries", "export const todoRules"), "prisma");
 for (const permissions of [groups.permissions, restricted, ...grants, policy(prismaRoles.projectRules, prismaSearch.todoRules)]) {
   compilePlan(permissions.schema, permissions);
-}
-
-async function isolated(run: (url: string) => Promise<void>) {
-  const url = new URL(process.env.CLIENTDB_TEST_PG!);
-  const admin = new pg.Client({ connectionString: url.href });
-  const name = `docs_${crypto.randomUUID().replaceAll("-", "")}`;
-  await admin.connect();
-  try {
-    await admin.query(`CREATE DATABASE ${name}`);
-    url.pathname = `/${name}`;
-    try {
-      await run(url.href);
-    } finally {
-      await admin.query(`DROP DATABASE ${name}`);
-    }
-  } finally {
-    await admin.end();
-  }
 }
 
 if (process.env.CLIENTDB_TEST_PG) {

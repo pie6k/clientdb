@@ -9,6 +9,7 @@
  * Run: `yarn docs:check`, or `yarn docs:check quick-start` for the pages whose path contains that text. It generates
  * the apps' Prisma Client and clientdb models first. A full run exercises the checklist flows as well;
  * set CLIENTDB_TEST_PG to a local URL with CREATEDB permission to include the Postgres cases.
+ * `yarn docs:check snippets` checks only the landing apps, with the same optional Postgres cases.
  */
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
@@ -17,12 +18,14 @@ import { availableParallelism } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { landingCode } from "../web/components/marketing/snippets";
+import pg from "pg";
+import { files as landingFiles } from "../web/components/marketing/snippets";
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL("..", import.meta.url));
 const checkDir = join(root, "docs-check");
 const outDir = join(checkDir, ".out");
+const prisma = join(root, "node_modules/.bin/prisma");
 
 interface Snippet {
   /** Where it's shown, as `file:line`. */
@@ -146,6 +149,11 @@ function writeVariant(variant: Variant) {
     mkdirSync(dirname(join(directory, path)), { recursive: true });
     writeFileSync(join(directory, path), code);
   }
+  writeConfig(directory);
+  return directory;
+}
+
+function writeConfig(directory: string) {
   const paths: Record<string, string[]> = { "@/*": ["./src/*"] };
   for (const [name, entry] of Object.entries(PACKAGE_ENTRIES)) paths[name] = [relative(directory, join(root, entry))];
   writeFileSync(
@@ -175,7 +183,6 @@ function writeVariant(variant: Variant) {
       2,
     ),
   );
-  return directory;
 }
 
 /** Every entry point of the packages, from their `exports` (the source files, as inside this repository). */
@@ -202,12 +209,87 @@ async function typecheck(directory: string) {
 
 /** Writes each app's Prisma Client and clientdb models with the generator in this repository. */
 async function generateApps() {
-  const prisma = join(root, "node_modules/.bin/prisma");
   await Promise.all(
     readdirSync(join(checkDir, "apps"))
       .filter((app) => existsSync(join(checkDir, "apps", app, "prisma.config.ts")))
       .map((app) => run(prisma, ["generate", "--config", "prisma.config.ts"], { cwd: join(checkDir, "apps", app) })),
   );
+}
+
+export async function isolated(run: (url: string) => Promise<void>) {
+  const url = new URL(process.env.CLIENTDB_TEST_PG!);
+  const admin = new pg.Client({ connectionString: url.href });
+  const name = `docs_${crypto.randomUUID().replaceAll("-", "")}`;
+  await admin.connect();
+  try {
+    // Prisma and node-postgres have different defaults for a URL without a user.
+    if (!url.username) url.username = (await admin.query("SELECT current_user")).rows[0].current_user;
+    await admin.query(`CREATE DATABASE ${name}`);
+    url.pathname = `/${name}`;
+    try {
+      await run(url.href);
+    } finally {
+      await admin.query(`DROP DATABASE ${name}`);
+    }
+  } finally {
+    await admin.end();
+  }
+}
+
+// No guide app files to fill in missing imports. Each setup compiles as a complete app,
+// including both route modules, the split rules, React components and the verification code.
+async function checkLanding() {
+  const covered = new Set<string>();
+  async function build(setup: "prisma" | "pulled" | "native" | "mapping" | "eager", database?: string) {
+    const directory = join(outDir, `landing-${setup}`);
+    cpSync(join(checkDir, "apps/landing"), directory, { recursive: true });
+    writeConfig(directory);
+    const env = { ...process.env, DATABASE_URL: database, DIRECT_URL: undefined, PORT: "0" };
+    const usePrisma = setup !== "mapping" && setup !== "native";
+    const live = setup === "mapping" || setup === "eager";
+    const alternatives: Partial<Record<keyof typeof landingFiles, boolean>> = {
+      prisma: usePrisma, native: !usePrisma,
+      mapping: setup === "mapping", engine: setup !== "mapping",
+      liveDb: live, db: !live,
+    };
+    const paths = new Set<string>();
+    for (const key of Object.keys(landingFiles) as (keyof typeof landingFiles)[]) {
+      if (alternatives[key] === false) continue;
+      const file = landingFiles[key];
+      if (file.lang === "sql") continue; // exercised directly in apps/landing/verify.ts
+      assert.ok(!paths.has(file.title), `Two landing sources at ${file.title}`);
+      paths.add(file.title);
+      covered.add(key);
+      const path = join(directory, file.title);
+      mkdirSync(dirname(path), { recursive: true });
+      const eager = setup === "eager" && key === "prisma";
+      writeFileSync(path, eager ? file.code.replace('load: "lazy"', 'load: "eager"') : file.code);
+    }
+
+    if (setup !== "native") {
+      cpSync(join(checkDir, "apps/todo/prisma.config.ts"), join(directory, "prisma.config.ts"));
+      const cli = (...args: string[]) => execFileSync(prisma, args, { cwd: directory, env, stdio: "pipe", encoding: "utf8", timeout: 30_000 });
+      if (database) {
+        cli("db", "push");
+        // Re-introspect an existing project, preserving its reviewed relation names.
+        if (setup === "pulled") cli("db", "pull");
+      }
+      if (usePrisma) cli("generate");
+    }
+    const errors = await typecheck(directory);
+    if (errors) throw new Error(`Landing ${setup}:\n${errors}`);
+    execFileSync(process.execPath, ["--import", "tsx", "verify.ts"], { cwd: directory, env, stdio: "inherit", timeout: 30_000 });
+  }
+
+  for (const setup of ["prisma", "native", "mapping", "eager", "pulled"] as const) {
+    if (process.env.CLIENTDB_TEST_PG) await isolated((database) => build(setup, database));
+    else if (setup !== "pulled") await build(setup);
+  }
+  for (const [key, file] of Object.entries(landingFiles)) {
+    if (file.lang !== "sql") assert.ok(covered.has(key), `Unchecked landing file: ${key}`);
+  }
+  console.log(`Landing: checked ${covered.size} TypeScript, TSX and Prisma files.`);
+  if (!process.env.CLIENTDB_TEST_PG) console.log("Set CLIENTDB_TEST_PG to include db pull and the landing Postgres cases.");
 }
 
 async function main() {
@@ -218,18 +300,15 @@ async function main() {
     ".", "examples/todos", "bench", "bench/baseline", "spec", "swift",
     ...readdirSync(join(root, "packages")).map((name) => join("packages", name)),
   ].map((directory) => join(root, directory, "README.md")).filter(existsSync);
-  const page = "web/components/marketing/snippets.ts";
-  const source = readFileSync(join(root, page), "utf8");
-  const examples = landingCode.map((code, index): Snippet => ({
-    source: `${page}:${lineOf(source, source.indexOf(code)) - 1}`,
-    page, app: "todo", lang: "ts", path: `src/landing/${index}.ts`, code,
-  }));
   const snippets = [...docs, ...readmes]
     .flatMap((file) => markdownSnippets(file, "todo"))
-    .concat(examples)
     .filter((snippet) => !filter || snippet.page.includes(filter));
 
   rmSync(outDir, { recursive: true, force: true });
+  if (!filter || "web/components/marketing/snippets.ts".includes(filter)) {
+    await checkLanding();
+    if (filter && !snippets.length) return;
+  }
   // Execute the exact first example in isolation, not a second copy maintained in a test.
   const firstPage = "web/content/docs/try.mdx";
   if (!filter || firstPage.includes(filter)) {
