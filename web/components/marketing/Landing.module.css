@@ -36,7 +36,7 @@
 
 .page a svg { width: 1.15em; height: 1.15em; }
 .page a:hover { color: var(--accent); }
-.page a:focus-visible, .page button:focus-visible, .panel:focus-visible {
+.page a:focus-visible, .page button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
@@ -90,83 +90,6 @@
   letter-spacing: -.03em;
 }
 
-.api {
-  --panel-width: 51%;
-  --tab-height: 56px;
-  position: relative;
-  isolation: isolate;
-}
-.api::before {
-  content: "";
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: var(--panel-width);
-  border-radius: 10px;
-  border: 1px solid var(--rule);
-  background: var(--surface);
-  z-index: -1;
-}
-.tabs {
-  display: flex;
-  align-items: stretch;
-  gap: clamp(16px, 2vw, 30px);
-  position: absolute;
-  width: var(--panel-width);
-  height: var(--tab-height);
-  padding-inline: 24px;
-  border-bottom: 1px solid var(--rule);
-}
-.tabs button {
-  position: relative;
-  isolation: isolate;
-  border-bottom: 2px solid transparent;
-  color: var(--body);
-  font-size: 1rem;
-  font-weight: 540;
-  margin-bottom: -1px;
-}
-.tabs button:focus-visible { outline: none; }
-.tabs button:focus-visible::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  inset: 9px -5px;
-  border-radius: 5px;
-  border: 1px solid var(--focus);
-  background: var(--tint);
-}
-.tabs button:hover { color: var(--accent); }
-.tabs [data-state="active"] { color: var(--accent); border-color: currentColor; }
-.panel:not([hidden]) {
-  display: grid;
-  grid-template-columns: var(--panel-width) minmax(0, 1fr);
-  column-gap: var(--gutter);
-  align-items: center;
-}
-.copy {
-  position: absolute;
-  left: var(--panel-width);
-  top: calc(var(--tab-height) / 2);
-  transform: translate(-125%, -50%);
-}
-.copy button { width: 40px; height: 40px; color: var(--body); }
-.copy button:hover { color: var(--accent); background: var(--tint); }
-.code { margin-top: var(--tab-height); align-self: start; min-width: 0; }
-.code pre {
-  min-height: calc(8lh + 48px);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  padding: 24px;
-  font: 400 clamp(.875rem, 1.16vw, 1rem)/1.6 var(--mono);
-  letter-spacing: -.025em;
-  background: transparent !important;
-}
-.code code { font: inherit; }
-.description h2 { font-size: clamp(1.875rem, 2.65vw, 2.5rem); }
-.description p { margin-top: 16px; max-width: 44ch; }
-.description > a { color: var(--accent); margin-top: 12px; }
-.description > a:hover { text-decoration: underline; text-underline-offset: .2em; }
-
 .start {
   padding-block: clamp(72px, 7vw, 100px);
   border-top: 1px solid var(--rule);
@@ -176,36 +99,23 @@
   .hero { padding-block: 36px; }
   .page h1 { font-size: min(6vw, 4.75rem); }
   .hero p { font-size: 1.125rem; margin-block: 20px 24px; }
-  .code pre { padding-block: 16px; }
 }
 
 @media (max-width: 1020px) {
-  .api { --panel-width: 55%; }
   .page { --gutter: 32px; font-size: 1rem; }
-  .tabs { gap: 16px; padding-inline: 16px; }
-  .code pre { padding-inline: 16px; font-size: .8125rem; }
   .start { gap: 24px; }
 }
 
 @media (max-width: 800px) {
   .page nav { gap: 18px; }
-  .hero, .panel:not([hidden]) { grid-template-columns: 100%; }
+  .hero { grid-template-columns: 100%; }
   .hero { padding-block: 36px 22px; gap: 22px; }
   .hero p { margin-block: 18px 22px; max-width: none; }
   .page h1 { font-size: clamp(2.5rem, 11.6vw, 4.625rem); }
   .replica { width: 260px; max-height: 25svh; margin-inline: auto; }
   .replica .labels { display: none; }
-  .api { --panel-width: 100%; --tab-height: 48px; }
-  .api::before { display: none; }
-  .tabs { border: 1px solid var(--rule); border-radius: 8px 8px 0 0; background: var(--surface); }
-  .tabs button { font-size: .9375rem; }
-  .code { border: 1px solid var(--rule); border-top: none; border-radius: 0 0 8px 8px; background: var(--surface); }
-  .code pre { padding-block: 18px; min-height: calc(8lh + 36px); }
-  .description { padding-top: 24px; }
-  .description p { margin-top: 12px; max-width: none; }
   .start { padding-block: 48px; }
   .page h2 { font-size: 2rem; }
-  .page .description h2 { font-size: 1.75rem; }
   .page h3 { font-size: 1.375rem; }
   .start, .page footer { flex-direction: column; align-items: start; }
   .page footer { gap: 8px; padding-block: 24px; }
@@ -217,10 +127,6 @@
   .page nav { gap: 14px; }
   .actions { gap: 16px; }
   .page .primary { padding: 0 14px; min-height: 46px; gap: 8px; }
-  .tabs { padding-inline: 12px 44px; gap: 0; justify-content: space-between; }
-  .tabs button { font-size: clamp(.75rem, 3.5vw, .875rem); }
-  .copy { transform: translate(-105%, -50%); }
-  .code pre { padding-inline: 12px; font-size: clamp(.75rem, 3.5vw, .875rem); }
 }
 
 @media (max-width: 359px) {
@@ -228,6 +134,5 @@
 }
 
 @media (scripting: none), print {
-  .tabs, .copy, .page header button { display: none; }
-  .code { margin-top: 0; border-top: 1px solid var(--rule); }
+  .page header button { display: none; }
 }

@@ -1,115 +1,125 @@
 "use client";
 
-import { createDatabaseClient, type SyncAction } from "@clientdb/client";
+import { createDatabaseClient, type RowData, type SyncAction } from "@clientdb/client";
 import { live } from "@clientdb/react";
-import { createSchema, model, t } from "@clientdb/schema";
-import { MessageSquare, RotateCcw } from "lucide-react";
-import { useState } from "react";
-import styles from "./Guide.module.css";
+import { ArrowDownToLine, MessageSquare, X } from "lucide-react";
+import { useId, useState } from "react";
+import { checklistSchema, seed, website } from "./experimentData";
+import styles from "./Experiments.module.css";
 
-const schema = createSchema({
-  project: model({ name: t.string() }, { load: "eager" }),
-  user: model({ name: t.string() }, { load: "eager" }),
-  todo: model({
-    title: t.string(),
-    project: t.belongsTo("project", { inverse: "todos" }),
-    author: t.belongsTo("user", { inverse: "todos" }),
-  }, { load: "eager" }),
-  comment: model({
-    todo: t.belongsTo("todo", { inverse: "comments" }),
-    body: t.string(),
-    createdAt: t.number(),
-  }),
-});
+type Mode = "lazy" | "eager";
 
-// Only the server is simulated. Count loader calls, not clicks or returned rows.
-function createDemo(onRequest: () => void) {
-  const threads: Record<string, string[]> = {
-    docs: ["Add the new examples.", "Done. Ready for review."],
-    release: ["Tests passed on both platforms."],
-  };
+const comments = [
+  { id: "a", todoId: "docs", body: "Add the new examples." },
+  { id: "b", todoId: "docs", body: "Done. Ready for review." },
+  { id: "c", todoId: "release", body: "Tests passed on both platforms." },
+];
+
+function createDemo(mode: Mode, onRequest: () => void) {
+  const schema = checklistSchema(mode);
+  function row(model: keyof typeof schema.meta, data: RowData) {
+    return schema.meta[model].fieldNames.map((field) => data[field]);
+  }
+
   const db = createDatabaseClient({
     schema,
     network: false,
+    // Measure requests at the loader boundary, including any batching by the client.
     loader: async (loads) => {
       onRequest();
       await new Promise((resolve) => setTimeout(resolve, 650));
       const actions = loads.flatMap(({ model, field, key }) => {
         if (model !== "comment" || field !== "todoId") return [];
-        return (threads[String(key)] ?? []).map((body, index): SyncAction => {
-          const id = `${key}-${index}`;
-          return { type: "upsert", model, id, stamp: 1, row: [id, key, body, index] };
-        });
+        return comments
+          .filter((comment) => comment.todoId === key)
+          .map((comment): SyncAction => ({
+            type: "upsert", model, id: comment.id, stamp: 1, row: row("comment", comment),
+          }));
       });
       return { actions, covered: [], stamp: 1, tokens: [], planHash: "" };
     },
   });
-  db.$ingest("project", [["site", "Website"], ["sdk", "SDK"]]);
-  db.$ingest("user", [["1", "Maya"], ["2", "Sam"]]);
-  db.$ingest("todo", [["docs", "Update docs", "site", "1"], ["release", "Publish package", "sdk", "2"]]);
+  for (const model of ["project", "user", "member", "todo"] as const) {
+    db.$ingest(model, seed[model].map((data) => row(model, data)));
+  }
+  if (mode === "eager") db.$ingest("comment", comments.map((data) => row("comment", data)));
   return db;
 }
 
-export const RelationPreview = live(() => {
+const Threads = live(({ mode }: { mode: Mode }) => {
+  const threadId = useId();
   const [requests, setRequests] = useState(0);
-  const countRequest = () => setRequests((total) => total + 1);
-  const [db, setDb] = useState(() => createDemo(countRequest));
+  const [db] = useState(() => createDemo(mode, () => setRequests((total) => total + 1)));
   const [selected, setSelected] = useState<{ id: string; local: boolean } | null>(null);
   const current = selected && db.todo.get(selected.id);
-  const comments = current?.comments.orderBy("createdAt").all;
-
-  let message = requests ? "Open the same thread again to check the counter." : "The project and author names are already on this device.";
-  if (current) {
-    const source = selected?.local ? "Read locally" : "Loaded on demand";
-    message = current.comments.isLoading ? `Loading comments on “${current.title}”…` : `${source} · ${current.title}`;
-  }
+  // Reading .all starts a lazy load. Never present a partial result as an empty thread.
+  const thread = current?.comments.orderBy("id").all;
+  const ready = current?.comments.status === "complete";
 
   return (
-    <figure className={styles.relations}>
-      <div className={styles.client}>
-        <div className={styles.toolbar}>
-          <strong>Todos</strong>
-          <button type="button" disabled={!requests} onClick={() => {
-            setSelected(null);
-            setRequests(0);
-            setDb(createDemo(countRequest));
-          }}>
-            <RotateCcw />Reset
-          </button>
-        </div>
-        {db.todo.orderBy("id").all.map((todo) => (
-          <div key={todo.id} className={styles.todo}>
+    <div className={styles.window}>
+      {db.todo.where({ projectId: website.id }).orderBy("id").all.map((todo) => {
+        const open = selected?.id === todo.id;
+        const action = open ? "Close comments" : "Open comments";
+        return (
+          <div key={todo.id} className={styles.task}>
             <div>
               <strong>{todo.title}</strong>
-              <span>{todo.project.name} · by {todo.author.name}</span>
+              <span>{todo.project.name} · by {todo.author?.name}</span>
             </div>
             <button
               type="button"
-              aria-label={`Comments on ${todo.title}`}
-              aria-expanded={selected?.id === todo.id}
-              aria-controls="thread"
+              className={styles.link}
+              aria-label={`${action} on ${todo.title}`}
+              aria-expanded={open}
+              aria-controls={threadId}
               onClick={() => {
-                setSelected(selected?.id === todo.id ? null : {
-                  id: todo.id,
-                  local: todo.comments.status === "complete",
-                });
+                setSelected(open ? null : { id: todo.id, local: todo.comments.status === "complete" });
               }}
             >
-              <MessageSquare />Comments
+              {open ? <X /> : <MessageSquare />}{action}
             </button>
           </div>
-        ))}
-        <div className={styles.trace} role="status" aria-atomic="true">
-          <strong>{requests} {requests === 1 ? "request" : "requests"} after initial sync</strong>
-          <div id="thread">
-            <span>{message}</span>
-            {comments && !current?.comments.isLoading && (
-              <ul>{comments.map((comment) => <li key={comment.id}>{comment.body}</li>)}</ul>
-            )}
-          </div>
+        );
+      })}
+      <div className={styles.trace} role="status" aria-atomic="true">
+        <strong><ArrowDownToLine />Requests after startup: {requests}</strong>
+        <div id={threadId}>
+          {!current ? (
+            mode === "eager" ? "All three comments loaded at startup." : "Each thread loads the first time you open it."
+          ) : !ready ? "Loading…" : (
+            <>
+              <span>{selected?.local ? "Read locally" : "Loaded on demand"} · {current.title}</span>
+              <ul>{thread?.map((comment) => <li key={comment.id}>{comment.body}</li>)}</ul>
+            </>
+          )}
         </div>
       </div>
-      <figcaption>Open both threads, then revisit the first. The counter tracks requests to a simulated server.</figcaption>
-    </figure>
+    </div>
   );
 });
+
+export function RelationPreview({ onModeChange }: { onModeChange?: (mode: Mode) => void }) {
+  const name = useId();
+  const [mode, setMode] = useState<Mode>("lazy");
+  return (
+    <div className={styles.experiment} data-experiment="loading">
+      <fieldset className={styles.modes} aria-label="Comments">
+        <span aria-hidden="true">Comments:</span>
+        <div className={styles.choices}>
+          {(["lazy", "eager"] as const).map((value) => (
+            <label key={value}>
+              <input type="radio" name={name} checked={mode === value} onChange={() => {
+                setMode(value);
+                onModeChange?.(value);
+              }} />
+              {value === "lazy" ? "On demand" : "Up front"}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      {/* Switching modes replaces the client and counter together, even mid-request. */}
+      <Threads key={mode} mode={mode} />
+    </div>
+  );
+}

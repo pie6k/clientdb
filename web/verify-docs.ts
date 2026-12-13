@@ -6,7 +6,7 @@ import { headingAliases } from "./lib/headingAliases";
 import type { SearchEntry } from "./lib/docs";
 
 const origin = process.argv[2] ?? "http://localhost:3000";
-const browser = await chromium.launch();
+const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL });
 try {
   const page = await browser.newPage({
     viewport: { width: 1440, height: 900 },
@@ -36,10 +36,10 @@ try {
   assert.ok(!full.includes("<DataFlow"));
   await page.goto(origin, { waitUntil: "networkidle" });
   const checked = new Set<string>(landingCode);
-  const tabs = page.getByRole("tab");
-  assert.ok(await tabs.count(), "No landing examples found");
-  for (const tab of await tabs.all()) {
-    await tab.click();
+  const topics = page.getByRole("navigation", { name: /topics$/ }).getByRole("link");
+  assert.equal(await topics.count(), 9);
+  for (const topic of await topics.all()) {
+    await topic.click();
     const blocks = await page.locator("pre.shiki").allTextContents();
     assert.ok(blocks.length, "No rendered landing snippets");
     for (const code of blocks) {

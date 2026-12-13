@@ -1,0 +1,265 @@
+.experiment {
+  --pad: clamp(12px, 4.5cqi, 22px);
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  width: 100%;
+  gap: 16px;
+  color: var(--ink);
+  font-size: 1rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.experiment strong { font-weight: 570; }
+.experiment svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--accent);
+  stroke-width: 1.8;
+}
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.window, .choices {
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  box-shadow: 0 2px 4px rgb(0 0 0 / 3%), 0 8px 24px rgb(0 0 0 / 3%);
+}
+
+/* Controls share the same hit area, including the native radios and row inputs. */
+.experiment button, .choices label {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 44px;
+  gap: 7px;
+  border-radius: 7px;
+  padding: 6px 13px;
+  font-size: .9375rem;
+  font-weight: 550;
+  line-height: 1.25;
+  text-align: center;
+}
+.experiment button svg { color: currentColor; }
+.primary { background: var(--accent); color: var(--on-accent); }
+.secondary { border: 1px solid var(--rule); background: var(--surface); color: var(--accent); }
+.experiment .link { color: var(--accent); padding-inline: 8px; margin-inline: -8px; }
+.primary:enabled:hover { background: var(--accent-hover); }
+.secondary:enabled:hover, .link:enabled:hover, .choices :is(label, button):hover { background: var(--tint); }
+.experiment button:disabled { color: var(--muted); cursor: default; }
+.experiment .primary:disabled { background: var(--hover); }
+.choices {
+  display: flex;
+  padding: 3px;
+  gap: 2px;
+  color: var(--body);
+}
+.choices :is(label, button) { flex: 1 1 auto; position: relative; }
+.choices :is(label:has(:checked), [aria-pressed="true"]) {
+  color: var(--accent);
+  background: var(--tint);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.choices input, .rows input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+.choices input, .rows input:enabled { cursor: pointer; }
+.choices label:has(:focus-visible), .rows input:focus-visible + svg {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* Shared checklist windows. */
+.bar, .project, .foot, .actions, .task, .controls, .modes, .refusal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.bar, .project, .foot, .task {
+  padding: 8px var(--pad);
+  min-height: 62px;
+  color: var(--body);
+  font-size: .9375rem;
+}
+.bar { border-bottom: 1px solid var(--rule); }
+.bar strong, .task strong, .copies > div > strong { color: var(--ink); font-size: 1rem; }
+.bar strong, .bar > span, .project > span, .foot > span, .label, .copies > div > strong,
+.trace strong, .transaction span, .outcome {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.project { min-height: 54px; padding-top: 14px; }
+.foot {
+  border-top: 1px solid var(--rule);
+  border-radius: 0 0 9px 9px;
+  background: var(--hover);
+}
+.status, .count strong, .trace strong { color: var(--accent); }
+.count strong { font: 500 1rem/1.35 var(--mono); letter-spacing: -.04em; }
+.rows { padding-block: 2px 14px; }
+.rows label {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 6px var(--pad);
+  gap: 12px;
+  min-height: 52px;
+}
+.rows label:has(:enabled):hover { background: var(--hover); }
+.rows label svg {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  border: 1px solid var(--control);
+  color: transparent;
+  stroke-width: 3;
+}
+.rows :checked + svg {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.rows :checked ~ span > span { color: var(--body); text-decoration: line-through; }
+.rows small { display: block; color: var(--body); font-size: .9375rem; margin-top: 3px; }
+
+/* The two local reads share one device. */
+.local {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36%;
+}
+.local > div { padding-block: 22px 16px; }
+.local > div + div { border-left: 1px solid var(--rule); background: var(--hover); }
+.label { color: var(--body); font-size: .9375rem; margin: 0 var(--pad) 12px; }
+.local .rows { padding: 0; }
+.local label { min-height: 72px; }
+.local .count { display: block; margin: 26px var(--pad) 0; }
+.local .count strong {
+  font-family: inherit;
+  font-size: clamp(1.25rem, 5.4cqi, 1.625rem);
+  font-weight: 560;
+}
+
+/* Two independent clients, including compact read-only copies in the SQL demo. */
+.devices, .copies { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.devices { gap: 20px; }
+.devices .window { display: flex; flex-direction: column; }
+.devices .foot { margin-top: auto; }
+.refusal { justify-content: center; column-gap: 24px; }
+.refusal span:empty { position: absolute; }
+.outcome { justify-content: center; color: var(--body); min-height: 32px; }
+.actions { justify-content: center; }
+.actions button { flex: 1 0 auto; max-width: 100%; }
+.transaction {
+  display: grid;
+  gap: 10px;
+  background: var(--hover);
+  color: var(--body);
+  border-bottom: 1px solid var(--rule);
+  border-radius: 9px 9px 0 0;
+  padding: 18px var(--pad);
+  font-size: .9375rem;
+}
+.transaction span:first-child { color: var(--ink); font-weight: 550; }
+.copies > div {
+  --pad: clamp(10px, 3cqi, 18px);
+  padding-block: 18px;
+}
+.copies > div + div { border-left: 1px solid var(--rule); }
+.copies > div > strong, .copies .count { padding-inline: var(--pad); }
+.copies .count { display: block; }
+.copies .rows { padding-block: 12px; font-size: .9375rem; }
+.copies label { gap: 8px; min-height: 48px; }
+.copies label svg { width: 18px; height: 18px; }
+
+/* Thread coverage and loader calls. */
+.modes { justify-content: center; color: var(--body); column-gap: 16px; min-width: 0; }
+.task { min-height: 76px; }
+.task + .task { border-top: 1px solid var(--rule); }
+.task span { display: block; margin-top: 2px; }
+.task:has([aria-expanded="true"]) { background: var(--hover); }
+.task:first-child { border-radius: 9px 9px 0 0; }
+.trace {
+  border-top: 1px solid var(--rule);
+  border-radius: 0 0 9px 9px;
+  background: var(--hover);
+  padding: 16px var(--pad);
+  min-height: 148px;
+  color: var(--body);
+  font-size: .9375rem;
+}
+.trace strong { font: 500 .875rem/1.5 var(--mono); letter-spacing: -.03em; margin-bottom: 8px; }
+.trace ul { display: grid; gap: 5px; margin-top: 8px; }
+.trace li { color: var(--ink); border-left: 2px solid var(--accent); padding-left: 10px; }
+
+@container (width < 620px) {
+  .devices { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .controls { justify-content: center; }
+  .devices .rows { padding-bottom: 8px; }
+  .devices label { min-height: 44px; }
+  .devices .foot { min-height: 44px; padding-block: 4px; }
+}
+@container (width < 390px) {
+  .experiment button, .choices label { padding-inline: 9px; }
+  .experiment .link { padding-inline: 6px; margin-inline: -6px; }
+  .local { grid-template-columns: minmax(0, 1fr); }
+  .local > div { padding-block: 14px 8px; }
+  .local > div + div {
+    border: 0;
+    border-top: 1px solid var(--rule);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    padding-block: 14px;
+  }
+  .local .label, .local .count { margin-block: 0; }
+  .local label { min-height: 62px; }
+  .copies { grid-template-columns: minmax(0, 1fr); }
+  .copies > div {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    padding-block: 12px;
+  }
+  .copies > div + div { border-left: 0; border-top: 1px solid var(--rule); }
+  .copies .rows { grid-column: 1 / -1; grid-row: 2; padding: 6px 0 0; }
+  .copies label { min-height: 44px; padding-block: 4px; }
+  .task { gap: 2px 8px; }
+  .trace strong { font-size: .8125rem; }
+}
+@container (width < 330px) {
+  .task { display: grid; grid-template-columns: minmax(0, 1fr) 40%; }
+  .task button svg { display: none; }
+  .foot > .status { gap: 4px; }
+  .modes { gap: 4px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rows label svg { transition: background-color 180ms, border-color 180ms, color 180ms; }
+  .count strong { animation: read 180ms ease-out; }
+  @keyframes read { from { background: var(--tint); } to { background: transparent; } }
+}
+@media (forced-colors: active) {
+  .rows input { opacity: 1; position: static; width: 20px; height: 20px; flex: none; }
+  .rows input + svg { display: none; }
+  .choices :is(label:has(:checked), [aria-pressed="true"]) { outline: 2px solid Highlight; }
+}
+@media (scripting: none), print {
+  .experiment { display: none; }
+}

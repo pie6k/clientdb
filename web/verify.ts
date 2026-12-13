@@ -1,7 +1,7 @@
 /** Against a running production build: yarn node --import tsx web/verify.ts [url] */
 import assert from "node:assert/strict";
-import { chromium, type Page } from "playwright";
-import { examples, snippets } from "./components/marketing/snippets";
+import { chromium, type Locator, type Page } from "playwright";
+import { files } from "./components/marketing/snippets";
 
 const url = process.argv[2] ?? "http://localhost:3000";
 const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL });
@@ -13,12 +13,12 @@ async function verifyPalette(page: Page, scheme: "light" | "dark") {
   const accent = dark ? "rgb(128, 159, 255)" : "rgb(23, 61, 241)";
   assert.equal(await page.locator("header").evaluate((el) => getComputedStyle(el.parentElement!.parentElement!).backgroundColor), paper);
   const diagrams = page.locator("main svg[viewBox]:has(text)");
-  assert.deepEqual(await diagrams.evaluateAll((items) => items.map((el) => getComputedStyle(el).color)), Array(4).fill(accent));
-  const frames = page.locator("[data-slot=code-frame]");
-  const exampleCount = Object.keys(examples).length;
-  assert.deepEqual(await frames.evaluateAll((items) => items.map((el) => getComputedStyle(el).backgroundColor)), Array(exampleCount).fill(surface));
+  assert.deepEqual(await diagrams.evaluateAll((items) => items.map((el) => getComputedStyle(el).color)), [accent]);
+  const decks = page.getByRole("navigation", { name: /topics$/ });
+  assert.deepEqual(await decks.evaluateAll((items) => items.map((el) => getComputedStyle(el.parentElement!).backgroundColor)), [surface, surface]);
   const code = page.locator("pre.shiki");
-  assert.equal(await code.count(), exampleCount + 1);
+  // Visited scenes keep their components mounted so an offline edit survives navigation.
+  assert.ok(await code.count() >= 2);
   assert.ok(await code.evaluateAll((blocks, scheme) => blocks.every((block) => {
     const tokens = block.querySelectorAll("span[style]");
     return tokens.length > 0 && Array.from(tokens).every((token) => {
@@ -28,6 +28,195 @@ async function verifyPalette(page: Page, scheme: "light" | "dark") {
       return rgb && style.color === `rgb(${rgb.join(", ")})`;
     });
   }), scheme));
+}
+
+async function verifyGuide(page: Page, detailed: boolean) {
+  const setup = page.getByRole("region", { name: "How it works" });
+  const sync = page.getByRole("region", { name: "How data stays in sync" });
+  const button = (area: Locator, name: string) => area.getByRole("button", { name, exact: true });
+  const active = (area: Locator) => area.locator("[data-active=true]");
+  const topic = (area: Locator, name: string) => area.getByRole("navigation").getByRole("link", { name, exact: true });
+  const compact = page.viewportSize()!.width <= 800;
+  const visited = new Set<keyof typeof files>();
+  async function bounds() {
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, page.url());
+    assert.ok(await page.locator("pre:visible").evaluateAll((blocks) => blocks.every((pre) => pre.scrollWidth <= pre.clientWidth + 1)));
+  }
+  async function source(name: keyof typeof files, autoOpen = false) {
+    const frame = page.locator(`[data-file="${name}"]:visible`);
+    const open = button(frame, "Show code");
+    if (compact && !autoOpen) await open.click();
+    const code = frame.locator("pre");
+    await code.waitFor({ state: "visible" });
+    assert.equal(await code.textContent(), files[name].code);
+    assert.ok(await code.isVisible());
+    if (detailed && !visited.has(name)) {
+      const fold = frame.getByRole("button", { name: /Show \d+ more/ });
+      if (await fold.isVisible()) {
+        await fold.press("Enter");
+        assert.equal(await frame.locator("[data-fold]:visible").count(), await frame.locator("[data-fold]").count());
+        await bounds();
+        await button(frame, "Show fewer lines").click();
+      }
+      await button(frame, "Copy code").click();
+      await button(frame, "Copied").waitFor();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), files[name].code);
+    }
+    visited.add(name);
+    await bounds();
+    if (compact) await button(frame, "Hide code").click();
+  }
+
+  await page.getByRole("link", { name: "How it works", exact: true }).click();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "how-it-works");
+  assert.equal(await setup.getByRole("button", { name: /^Step / }).count(), 5);
+  assert.equal(await sync.getByRole("button", { name: /^Step / }).count(), 4);
+  assert.ok(await button(setup, "Back").isDisabled());
+  await source("prisma");
+  await button(setup, "Show generator").click();
+  await source("generator", true);
+  const start = setup.getByRole("combobox", { name: "Starting point" });
+  for (const [point, file] of [["pull", "generator"], ["native", "native"], ["manual", "mapping"]] as const) {
+    await start.selectOption(point);
+    await source(file);
+  }
+  await button(setup, "Add relations").press("Enter");
+  await source("relations");
+  assert.ok(await active(setup).getByText("Update docs · Publish package").isVisible());
+  await button(setup, "Next").press("Enter");
+  await page.locator("h3:focus").waitFor();
+  await source("helper");
+  const fields = active(setup).locator("dd");
+  assert.deepEqual(await fields.allTextContents(), ["Sent", "Not sent", "Allowed"]);
+  await setup.getByRole("radio", { name: "Admin" }).check();
+  assert.deepEqual(await fields.allTextContents(), ["Sent", "Sent", "Allowed"]);
+  await page.keyboard.press("ArrowRight");
+  assert.deepEqual(await fields.allTextContents(), ["Not sent", "Not sent", "Denied"]);
+  await button(setup, "Explore the rules").click();
+  await source("compose", true);
+  for (const file of ["types", "todoRules", "finalRules"] as const) {
+    await setup.getByRole("combobox", { name: "Rule example" }).selectOption(file);
+    await source(file);
+    if (file === "types") {
+      await setup.getByRole("combobox", { name: "Todo field" }).selectOption("title");
+      assert.ok(await setup.getByText("todo.title: string").isVisible());
+    }
+  }
+  await button(setup, "Step 3: Route").click();
+  const route = setup.getByRole("combobox", { name: "Route example" });
+  await source("route");
+  await route.selectOption("engine");
+  await source("engine");
+  await button(setup, "Add realtime").click();
+  await source("node");
+  await route.selectOption("browser");
+  await source("liveDb");
+  assert.ok(await setup.getByText(/Pushed over/).isVisible());
+  await topic(setup, "Client").click();
+  await source("checklist");
+  for (const file of ["db", "provider"] as const) {
+    await setup.getByRole("combobox", { name: "Client example" }).selectOption(file);
+    await source(file);
+  }
+  await setup.getByRole("checkbox", { name: "Update docs" }).check();
+  await setup.getByText("Pending", { exact: true }).waitFor();
+  assert.ok(await setup.getByText("1 open").isVisible());
+  await setup.getByText("Confirmed", { exact: true }).waitFor();
+  await button(setup, "Next").click();
+  await button(setup, "Use clientdb").click();
+  assert.ok(await setup.getByText("Shared sync route", { exact: true }).isVisible());
+  await bounds();
+  await button(setup, "Show before").click();
+  assert.ok(await button(setup, "Next").isDisabled());
+
+  await source("sql");
+  await button(sync, "Show the trigger").click();
+  await source("trigger", true);
+  const totals = () => active(sync).locator("strong").filter({ hasText: /\d open/ }).allTextContents();
+  await button(sync, "Simulate SQL update").click();
+  await sync.getByText("Waiting for next sync…").waitFor();
+  assert.deepEqual(await totals(), ["2 open", "2 open"]);
+  await sync.getByText("Maya synced · Sam still waiting").waitFor();
+  assert.deepEqual(await totals(), ["1 open", "2 open"]);
+  await sync.getByText("Next sync · both updated").waitFor();
+  assert.deepEqual(await totals(), ["1 open", "1 open"]);
+  await button(sync, "Simulate SQL update").click();
+  await button(sync, "Roll back instead").click();
+  await sync.getByText(/Rolled back/).waitFor();
+  assert.deepEqual(await totals(), ["2 open", "2 open"]);
+  await topic(sync, "Loading").click();
+  await source("lazy");
+  const thread = button(sync, "Open comments on Update docs");
+  const trace = active(sync).getByRole("status");
+  await thread.press("Enter");
+  await trace.getByText("Loading…").waitFor();
+  await trace.getByText(/Loaded on demand/).waitFor();
+  assert.equal(await trace.getByRole("listitem").count(), 2);
+  await button(sync, "Close comments on Update docs").click();
+  await thread.click();
+  assert.match(await trace.innerText(), /Requests after startup: 1[\s\S]*Read locally/);
+  await button(sync, "Open comments on Publish package").click();
+  await trace.getByText("Tests passed on both platforms.").waitFor();
+  assert.match(await trace.innerText(), /Requests after startup: 2/);
+  await button(sync, "Reset example").click();
+  await thread.click();
+  await trace.getByText("Loading…").waitFor();
+  await sync.getByRole("radio", { name: "Up front" }).check();
+  await thread.click();
+  assert.match(await trace.innerText(), /Requests after startup: 0[\s\S]*Read locally/);
+  await bounds();
+  await topic(sync, "Offline").click();
+  await button(sync, "Go offline").click();
+  const check = sync.getByRole("checkbox", { name: "Update docs", exact: true });
+  await check.check();
+  assert.deepEqual(await totals(), ["1 open", "2 open"]);
+  assert.ok(await sync.getByText(/1 queued/).isVisible());
+  await bounds();
+  await button(setup, "Back").click();
+  assert.ok(await setup.getByText("1 open").isVisible());
+  await button(setup, "Reset example").click();
+  assert.ok(await active(setup).getByText("2 open").isVisible());
+  assert.deepEqual(await totals(), ["1 open", "2 open"]);
+  const confirmed = active(sync).getByRole("status").filter({ hasText: /Confirmed\s*·\s*0 queued/ });
+  await button(sync, "Reconnect").click();
+  await confirmed.waitFor();
+  assert.deepEqual(await totals(), ["1 open", "1 open"]);
+  await button(sync, "Undo").press("Enter");
+  await confirmed.waitFor();
+  assert.deepEqual(await totals(), ["2 open", "2 open"]);
+  await button(sync, "Go offline").click();
+  await check.check();
+  await sync.getByRole("checkbox", { name: "Publish package", exact: true }).check();
+  assert.deepEqual(await totals(), ["0 open", "2 open"]);
+  await button(sync, "Reconnect").click();
+  await confirmed.waitFor();
+  assert.deepEqual(await totals(), ["0 open", "0 open"]);
+  await button(sync, "What if the server says no?").click();
+  await sync.getByText(/checkbox was restored/).waitFor();
+  assert.deepEqual(await totals(), ["2 open", "2 open"]);
+  await button(sync, "Step 4: Conflicts").press("Enter");
+  for (const same of [false, true]) {
+    await button(sync, same ? "Same field" : "Different fields").click();
+    for (const reversed of [false, true]) {
+      if (reversed) await button(sync, "Reverse save order").click();
+      const title = same && reversed ? "Update setup docs" : "Update API docs";
+      assert.equal(await active(sync).getByRole("checkbox", { name: new RegExp(title), checked: !same }).count(), 2);
+      await bounds();
+    }
+  }
+  assert.ok(await button(sync, "Next").isDisabled());
+  assert.deepEqual(visited, new Set(Object.keys(files)));
+  await page.goto(`${url}/#offline`);
+  await page.reload({ waitUntil: "networkidle" });
+  await sync.getByRole("button", { name: "Go offline" }).waitFor();
+  assert.equal(await topic(setup, "Schema").getAttribute("aria-current"), "step");
+  await topic(sync, "SQL").click();
+  await page.goto(`${url}/#writes`);
+  await button(sync, "Go offline").waitFor();
+  await page.goto(`${url}/#views`);
+  await setup.getByRole("checkbox", { name: "Update docs" }).waitFor();
+  await page.locator("footer").getByRole("link", { name: "clientdb home" }).click();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "top");
 }
 
 async function verifyThemeControl(page: Page) {
@@ -49,70 +238,6 @@ async function verifyThemeControl(page: Page) {
   await verifyPalette(page, "light");
   await theme.click();
   await verifyPalette(page, "dark");
-}
-
-async function verifyApi(page: Page) {
-  const tabs = page.getByRole("tab");
-  const panel = page.getByRole("tabpanel");
-  assert.equal(await tabs.count(), snippets.length);
-  const initial = await tabs.first().boundingBox();
-  assert.ok(initial && initial.y < page.viewportSize()!.height);
-
-  for (const [index, snippet] of snippets.entries()) {
-    const tab = tabs.nth(index);
-    await tab.click();
-    assert.equal(await tab.getAttribute("aria-selected"), "true");
-    assert.equal(await panel.locator("code").textContent(), snippet.code);
-    assert.equal(await panel.getByRole("heading").textContent(), snippet.heading);
-    assert.equal(await panel.getByRole("link").getAttribute("href"), snippet.href);
-    assert.ok((await page.request.get(`${url}${snippet.href}`)).ok());
-
-    await panel.getByRole("button", { name: "Copy code" }).click();
-    await panel.getByRole("button", { name: "Copied" }).waitFor();
-    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), snippet.code);
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-    assert.equal(await panel.locator("pre").evaluate((pre) => pre.scrollWidth > pre.clientWidth), false);
-  }
-
-  await tabs.last().press("ArrowRight");
-  await page.getByRole("tab", { name: snippets[0].label, selected: true }).waitFor();
-  assert.ok(await tabs.first().evaluate((el) => el.matches(":focus-visible")));
-  await page.keyboard.press("ArrowRight");
-  await page.getByRole("tab", { name: snippets[1].label, selected: true }).waitFor();
-  await page.getByRole("link", { name: "How it works" }).click();
-  assert.equal(await page.evaluate(() => document.activeElement?.id), "how-it-works");
-  await page.locator("footer").getByRole("link", { name: "clientdb home" }).click();
-  assert.equal(await page.evaluate(() => document.activeElement?.id), "top");
-}
-
-async function verifyRelations(page: Page) {
-  const demo = page.getByRole("region", { name: /Follow relations/ });
-  const trace = demo.getByRole("status");
-  const docs = demo.getByRole("button", { name: "Comments on Update docs" });
-  const release = demo.getByRole("button", { name: "Comments on Publish package" });
-  const count = () => trace.locator("strong").textContent();
-  assert.equal(await count(), "0 requests after initial sync");
-  assert.ok(await demo.getByText("Website · by Maya").isVisible());
-  await docs.press("Enter");
-  await trace.getByText(/Loading comments/).waitFor();
-  await trace.getByText(/Loaded on demand/).waitFor();
-  assert.equal(await count(), "1 request after initial sync");
-  assert.equal(await trace.getByRole("listitem").count(), 2);
-  await docs.click();
-  assert.equal(await docs.getAttribute("aria-expanded"), "false");
-  await docs.click();
-  assert.match(await trace.innerText(), /Read locally/);
-  assert.equal(await count(), "1 request after initial sync");
-  await release.click();
-  await trace.getByText("Tests passed on both platforms.").waitFor();
-  assert.equal(await count(), "2 requests after initial sync");
-  assert.equal(await trace.getByRole("listitem").count(), 1);
-  await docs.click();
-  assert.match(await trace.innerText(), /Read locally/);
-  assert.equal(await count(), "2 requests after initial sync");
-  await demo.getByRole("button", { name: "Reset" }).click();
-  assert.equal(await count(), "0 requests after initial sync");
-  assert.equal(await trace.getByRole("listitem").count(), 0);
 }
 
 async function verifyComparison(page: Page) {
@@ -139,56 +264,6 @@ async function verifyComparison(page: Page) {
   assert.equal(await action.innerText(), "Change a due date");
 }
 
-async function verifyGuide(page: Page) {
-  const frames = page.locator("[data-slot=code-frame]");
-  assert.deepEqual(await frames.locator("pre").allTextContents(), Object.values(examples));
-  for (const frame of await frames.all()) {
-    await frame.getByRole("button", { name: "Copy code" }).click();
-    await frame.getByRole("button", { name: "Copied" }).waitFor();
-    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), await frame.locator("pre").textContent());
-  }
-  assert.ok(await page.locator("pre").evaluateAll((blocks) => blocks.every((pre) => pre.scrollWidth <= pre.clientWidth)));
-  await verifyRelations(page);
-  await verifyComparison(page);
-
-  const access = page.getByRole("region", { name: /Your server decides/ });
-  const fields = access.locator("dd");
-  assert.deepEqual(await fields.allTextContents(), ["Sent", "Not sent"]);
-  await access.getByRole("radio", { name: "Admin" }).check();
-  assert.deepEqual(await fields.allTextContents(), ["Sent", "Sent"]);
-  await page.keyboard.press("ArrowRight");
-  assert.deepEqual(await fields.allTextContents(), ["Not sent", "Not sent"]);
-
-  const views = page.getByRole("region", { name: /One edit/ });
-  const counts = views.getByRole("status");
-  const undo = views.getByRole("button", { name: "Undo" });
-  const check = views.getByRole("checkbox", { name: "Update docs" });
-  const totals = () => counts.locator("strong").allTextContents();
-  assert.deepEqual(await totals(), ["2 open", "2 open"]);
-  assert.ok(await undo.isDisabled());
-  await views.getByRole("button", { name: "Go offline" }).click();
-  await check.check();
-  assert.deepEqual(await totals(), ["1 open", "2 open"]);
-  assert.ok(await views.getByText("This device is offline").isVisible());
-  assert.match(await counts.innerText(), /1 queued/);
-  await views.getByRole("button", { name: "Reconnect" }).click();
-  await counts.getByText("Synced").waitFor();
-  assert.deepEqual(await totals(), ["1 open", "1 open"]);
-  await undo.press("Enter");
-  await counts.getByText("Synced").waitFor();
-  assert.deepEqual(await totals(), ["2 open", "2 open"]);
-  assert.ok(!await check.isChecked());
-  await views.getByRole("button", { name: "Go offline" }).click();
-  await check.check();
-  await views.getByRole("checkbox", { name: "Publish package" }).check();
-  assert.match(await counts.innerText(), /2 queued/);
-  assert.deepEqual(await totals(), ["0 open", "2 open"]);
-  await views.getByRole("button", { name: "Reconnect" }).click();
-  await counts.getByText("Synced").waitFor();
-  assert.deepEqual(await totals(), ["0 open", "0 open"]);
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-}
-
 try {
   const page = await browser.newPage({
     reducedMotion: "reduce",
@@ -206,9 +281,9 @@ try {
       await page.goto(url, { waitUntil: "networkidle" });
       assert.equal(await page.locator("html").getAttribute("data-scheme"), colorScheme);
       await verifyPalette(page, colorScheme);
-      await verifyApi(page);
-      await verifyGuide(page);
-      console.log(`${colorScheme} ${width}px: palette, layout, snippets, links, copy, keyboard, relations, tracker comparison, roles, live queries, reconnect and undo passed`);
+      await verifyGuide(page, width === 390 || width === 1440);
+      await verifyComparison(page);
+      console.log(`${colorScheme} ${width}px: nine scenes, layout, keyboard, examples and tracker comparison passed`);
     }
   }
   await verifyThemeControl(page);
@@ -224,8 +299,8 @@ try {
   await staticPage.goto(url);
   await verifyPalette(staticPage, "dark");
   await verifyComparison(staticPage);
-  assert.equal(await staticPage.locator("pre").first().textContent(), snippets[0].code);
-  assert.deepEqual(await staticPage.locator("[data-slot=code-frame] pre").allTextContents(), Object.values(examples));
+  assert.equal(await staticPage.locator("[data-active] h3:visible").count(), 9);
+  assert.ok(await staticPage.getByText(/rolled-back update/).isVisible());
   assert.equal(await staticPage.getByRole("link", { name: "Read the docs" }).getAttribute("href"), "/docs");
   assert.equal(await staticPage.locator("button").first().isVisible(), false);
   console.log("System changes, stored choice, docs toggle, local links, quick start and script-free dark fallback passed");

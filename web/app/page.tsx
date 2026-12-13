@@ -1,7 +1,6 @@
 import { ArrowRight, ArrowUpRight, BookOpen } from "lucide-react";
 import type { Metadata } from "next";
 import { GitHubIcon } from "../components/GitHubIcon";
-import { Api } from "../components/marketing/Api";
 import { Guide } from "../components/marketing/Guide";
 import styles from "../components/marketing/Landing.module.css";
 import { Replica } from "../components/marketing/Replica";
@@ -40,7 +39,6 @@ export default function Home() {
             </div>
             <Replica />
           </section>
-          <Api />
           <Guide />
           <section className={styles.start}>
             <h2>Add clientdb to your app.</h2>
