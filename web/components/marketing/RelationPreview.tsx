@@ -39,7 +39,7 @@ function createDemo(mode: Mode, onRequest: () => void) {
       return { actions, covered: [], stamp: 1, tokens: [], planHash: "" };
     },
   });
-  for (const model of ["project", "user", "member", "todo"] as const) {
+  for (const model of ["project", "todo"] as const) {
     db.$ingest(model, seed[model].map((data) => row(model, data)));
   }
   if (mode === "eager") db.$ingest("comment", comments.map((data) => row("comment", data)));
@@ -65,7 +65,7 @@ const Threads = live(({ mode }: { mode: Mode }) => {
           <div key={todo.id} className={styles.task}>
             <div>
               <strong>{todo.title}</strong>
-              <span>{todo.project.name} · by {todo.author?.name}</span>
+              <span>{todo.project.name}</span>
             </div>
             <button
               type="button"

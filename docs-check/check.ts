@@ -240,23 +240,34 @@ export async function isolated(run: (url: string) => Promise<void>) {
 // including both route modules, the split rules, React components and the verification code.
 async function checkLanding() {
   const covered = new Set<string>();
-  async function build(setup: "prisma" | "pulled" | "native" | "mapping" | "eager", database?: string) {
+  async function build(setup: "prisma" | "pulled" | "native" | "eager", database?: string) {
     const directory = join(outDir, `landing-${setup}`);
-    cpSync(join(checkDir, "apps/landing"), directory, { recursive: true });
+    mkdirSync(join(directory, "src/sync"), { recursive: true });
     writeConfig(directory);
+    if (setup === "native") {
+      // Check the scalar foreign key before the relations step replaces this same file.
+      const path = join(directory, landingFiles.native.title);
+      writeFileSync(path, landingFiles.native.code);
+      const errors = await typecheck(directory);
+      if (errors) throw new Error(`Landing initial native schema:\n${errors}`);
+      const { schema } = await import(pathToFileURL(path).href);
+      assert.ok(schema.meta.todo.fieldNames.includes("projectId"));
+      assert.deepEqual(Object.keys(schema.meta.todo.forward), []);
+      covered.add("native");
+    }
+    cpSync(join(checkDir, "apps/landing"), directory, { recursive: true });
     const env = { ...process.env, DATABASE_URL: database, DIRECT_URL: undefined, PORT: "0" };
-    const usePrisma = setup !== "mapping" && setup !== "native";
-    const live = setup === "mapping" || setup === "eager";
+    const usePrisma = setup !== "native";
+    const live = setup === "native" || setup === "eager";
     const alternatives: Partial<Record<keyof typeof landingFiles, boolean>> = {
-      prisma: usePrisma, native: !usePrisma,
-      mapping: setup === "mapping", engine: setup !== "mapping",
+      generator: usePrisma, prisma: usePrisma, native: false, relations: !usePrisma,
       liveDb: live, db: !live,
     };
     const paths = new Set<string>();
     for (const key of Object.keys(landingFiles) as (keyof typeof landingFiles)[]) {
       if (alternatives[key] === false) continue;
       const file = landingFiles[key];
-      if (file.lang === "sql") continue; // exercised directly in apps/landing/verify.ts
+      if (file.lang === "sql" || file.lang === "bash") continue;
       assert.ok(!paths.has(file.title), `Two landing sources at ${file.title}`);
       paths.add(file.title);
       covered.add(key);
@@ -266,29 +277,36 @@ async function checkLanding() {
       writeFileSync(path, eager ? file.code.replace('load: "lazy"', 'load: "eager"') : file.code);
     }
 
-    if (setup !== "native") {
+    if (usePrisma) {
       cpSync(join(checkDir, "apps/todo/prisma.config.ts"), join(directory, "prisma.config.ts"));
-      const cli = (...args: string[]) => execFileSync(prisma, args, { cwd: directory, env, stdio: "pipe", encoding: "utf8", timeout: 30_000 });
-      if (database) {
-        cli("db", "push");
-        // Re-introspect an existing project, preserving its reviewed relation names.
-        if (setup === "pulled") cli("db", "pull");
-      }
-      if (usePrisma) cli("generate");
+      const options = { cwd: directory, env: { ...env, npm_config_offline: "true" }, stdio: "pipe" as const, timeout: 30_000 };
+      if (database) execFileSync(prisma, ["db", "push"], options);
+      if (setup === "pulled") {
+        // Re-introspect existing tables with the reviewed relation names, then generate from that result.
+        const commands = landingFiles.pull.code.split("\n");
+        assert.deepEqual(commands, ["npx prisma db pull", "npx prisma generate"]);
+        for (const command of commands) execFileSync("npx", command.split(" ").slice(1), options);
+        covered.add("pull");
+      } else execFileSync(prisma, ["generate"], options);
     }
     const errors = await typecheck(directory);
     if (errors) throw new Error(`Landing ${setup}:\n${errors}`);
     execFileSync(process.execPath, ["--import", "tsx", "verify.ts"], { cwd: directory, env, stdio: "inherit", timeout: 30_000 });
+    if (setup === "prisma") {
+      covered.add("trigger");
+      if (database) covered.add("sql");
+    }
   }
 
-  for (const setup of ["prisma", "native", "mapping", "eager", "pulled"] as const) {
+  for (const setup of ["prisma", "native", "eager", "pulled"] as const) {
     if (process.env.CLIENTDB_TEST_PG) await isolated((database) => build(setup, database));
     else if (setup !== "pulled") await build(setup);
   }
-  for (const [key, file] of Object.entries(landingFiles)) {
-    if (file.lang !== "sql") assert.ok(covered.has(key), `Unchecked landing file: ${key}`);
+  for (const key of Object.keys(landingFiles)) {
+    if (!process.env.CLIENTDB_TEST_PG && (key === "pull" || key === "sql")) continue;
+    assert.ok(covered.has(key), `Unchecked landing file: ${key}`);
   }
-  console.log(`Landing: checked ${covered.size} TypeScript, TSX and Prisma files.`);
+  console.log(`Landing: checked ${covered.size} of ${Object.keys(landingFiles).length} snippets.`);
   if (!process.env.CLIENTDB_TEST_PG) console.log("Set CLIENTDB_TEST_PG to include db pull and the landing Postgres cases.");
 }
 

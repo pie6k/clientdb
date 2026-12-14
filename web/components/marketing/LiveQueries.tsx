@@ -5,7 +5,7 @@ import { createTestClient, LoopbackServer } from "@clientdb/client/testing";
 import { live, useLive } from "@clientdb/react";
 import {
   ArrowRightLeft, Check, CircleAlert, CircleCheck, Clock, Database, Folder, Laptop,
-  ListTodo, Monitor, PanelLeft, Play, RefreshCw, RotateCcw, Undo2, Wifi, WifiOff,
+  Monitor, Play, RefreshCw, RotateCcw, Undo2, Wifi, WifiOff,
 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { checklistSchema, seed, website } from "./experimentData";
@@ -20,8 +20,8 @@ function createPair() {
     validate: () => policy.refuse ? { code: "Forbidden", message: "Edit refused" } : null,
   });
   for (const [model, rows] of Object.entries(seed)) server.seed(model, rows);
-  const maya = createTestClient(schema, { server, viewer: { model: "user", id: "maya" } });
-  const sam = createTestClient(schema, { server, viewer: { model: "user", id: "sam" } });
+  const maya = createTestClient(schema, { server });
+  const sam = createTestClient(schema, { server });
   return { server, maya, sam, policy };
 }
 
@@ -45,10 +45,9 @@ type RowProps = {
   name: string;
   track?: (handle: TransactionHandle) => void;
   locked?: boolean;
-  authors?: boolean;
 };
 
-const Rows = live(({ db, name, track, locked, authors }: RowProps) => {
+const Rows = live(({ db, name, track, locked }: RowProps) => {
   return (
     <div className={styles.rows}>
       {db.todo.where({ projectId: website.id }).orderBy("id").all.map((todo) => (
@@ -63,7 +62,6 @@ const Rows = live(({ db, name, track, locked, authors }: RowProps) => {
           <Check aria-hidden="true" />
           <span>
             <span>{todo.title}</span>
-            {authors && <small>by {todo.author?.name}</small>}
           </span>
         </label>
       ))}
@@ -100,7 +98,7 @@ type Editor = {
   replaying: boolean;
 };
 
-export function LiveQueries({ offline = false, onEdit }: { offline?: boolean; onEdit?: () => void }) {
+export function Offline() {
   const [editor, setEditor] = useState<Editor>(() => ({
     pair: createPair(), online: true, pending: 0, result: "Synced", replaying: false,
   }));
@@ -125,7 +123,6 @@ export function LiveQueries({ offline = false, onEdit }: { offline?: boolean; on
       }));
     }
     handle.confirmed.then(() => settle("Confirmed"), () => settle("Refused"));
-    onEdit?.();
   }
 
   function toggleNetwork() {
@@ -154,7 +151,7 @@ export function LiveQueries({ offline = false, onEdit }: { offline?: boolean; on
     <span className={styles.status} role="status" aria-atomic="true">
       {!online ? <WifiOff /> : pending ? <Clock /> : result === "Refused" ? <CircleAlert /> : <CircleCheck />}
       <span>{!online ? "Offline" : pending ? "Pending" : result}</span>
-      {offline && <>·<span>{pending} queued</span></>}
+      ·<span>{pending} queued</span>
     </span>
   );
   const undo = (
@@ -165,33 +162,6 @@ export function LiveQueries({ offline = false, onEdit }: { offline?: boolean; on
       <Undo2 />Undo
     </button>
   );
-
-  if (!offline) {
-    return (
-      <div className={styles.experiment} data-experiment="client">
-        <div className={styles.window}>
-          <div className={styles.bar}>
-            <strong><Folder />{website.name}</strong>
-            {undo}
-          </div>
-          <div className={styles.local}>
-            <div>
-              <span className={styles.label}><ListTodo />Checklist</span>
-              <Rows name="Maya" db={maya.db} track={track} authors />
-            </div>
-            <div>
-              <span className={styles.label}><PanelLeft />Sidebar</span>
-              <OpenCount name="Maya" db={maya.db} />
-            </div>
-          </div>
-          <div className={styles.foot}>
-            <span><Laptop />Maya’s laptop</span>
-            {status}
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className={styles.experiment} data-experiment="offline">

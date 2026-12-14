@@ -1,8 +1,6 @@
 import { codeToHtml } from "shiki";
 import { SHIKI_OPTIONS } from "../../lib/highlight";
-import styles from "./Guide.module.css";
-import { IssueTracker } from "./IssueTracker";
-import { files, roles } from "./snippets";
+import { files } from "./snippets";
 import { Walkthroughs, type Sources } from "./Walkthroughs";
 
 // Only trusted, checked files reach the highlighter. Keep the grammar and the
@@ -23,9 +21,7 @@ async function highlight({ title, code, lang = "ts", folds = [] }: {
     transformers: [{
       name: "walkthrough:fold",
       line(node, number) {
-        if (/checked=\{todo.done\}|\.where\(\{ projectId, done: false \}\)|\.count;/.test(lines[number - 1]!)) {
-          node.properties["data-read"] = "";
-        }
+        if (/t\.belongsTo\("project"|inverse: "todos"/.test(lines[number - 1]!)) node.properties["data-relation"] = "";
         if (!hidden.has(number)) return;
         node.properties["data-fold"] = "";
         if (!hidden.has(number - 1)) node.properties["data-gap"] = "";
@@ -39,12 +35,5 @@ export async function Guide() {
   const sources = Object.fromEntries(await Promise.all(Object.entries(files).map(async ([id, file]) => {
     return [id, await highlight(file)];
   }))) as Sources;
-  return (
-    <>
-      <Walkthroughs sources={sources} roles={roles} />
-      <div className={styles.guide}>
-        <IssueTracker />
-      </div>
-    </>
-  );
+  return <Walkthroughs sources={sources} />;
 }

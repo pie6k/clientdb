@@ -1,0 +1,57 @@
+[
+  {
+    "feature": "Projects",
+    "note": "Creating projects takes one Server Action. The clientdb build sets up sync and permissions up front.",
+    "actions": 1, "revalidations": 1, "helpers": 17, "permissions": 75, "conventionalTS": 110, "clientdbTS": 225
+  },
+  {
+    "feature": "Issues",
+    "note": "Creating and editing issues adds two Server Actions. With clientdb, both writes use the existing route.",
+    "actions": 3, "revalidations": 4, "helpers": 35, "permissions": 97, "conventionalTS": 293, "clientdbTS": 406
+  },
+  {
+    "feature": "Issue controls",
+    "note": "Status, assignee and priority each get a Server Action. With clientdb, the server rule allows edits to those fields.",
+    "actions": 6, "revalidations": 10, "helpers": 35, "permissions": 107, "conventionalTS": 415, "clientdbTS": 486
+  },
+  {
+    "feature": "Labels",
+    "note": "Creating, attaching and removing labels adds three Server Actions. The clientdb build adds label permissions.",
+    "actions": 9, "revalidations": 15, "helpers": 35, "permissions": 151, "conventionalTS": 577, "clientdbTS": 687
+  },
+  {
+    "feature": "Comments",
+    "note": "Three comment actions share a helper that revalidates two pages. With clientdb, the thread and count update from live reads.",
+    "actions": 12, "revalidations": 17, "helpers": 35, "permissions": 178, "conventionalTS": 718, "clientdbTS": 797
+  },
+  {
+    "feature": "Role checks",
+    "note": "Only creators and admins can delete issues. One build checks this in the delete action, the other in a server rule.",
+    "actions": 14, "revalidations": 20, "helpers": 39, "permissions": 188, "conventionalTS": 785, "clientdbTS": 859
+  },
+  {
+    "feature": "Filters",
+    "note": "Both boards filter issues in the browser. Neither needs a new write or permission rule.",
+    "actions": 14, "revalidations": 20, "helpers": 39, "permissions": 188, "conventionalTS": 896, "clientdbTS": 930
+  },
+  {
+    "feature": "Due dates",
+    "note": "The due date action revalidates the issue and project pages. With clientdb, both views read the same live field.",
+    "actions": 15, "revalidations": 22, "helpers": 39, "permissions": 188, "conventionalTS": 979, "clientdbTS": 973
+  },
+  {
+    "feature": "Severity",
+    "note": "Severity replaces priority. Both builds change existing code without adding any net TypeScript lines.",
+    "actions": 15, "revalidations": 22, "helpers": 39, "permissions": 188, "conventionalTS": 979, "clientdbTS": 973
+  },
+  {
+    "feature": "Dashboard",
+    "note": "The dashboard reads assigned issues through Prisma on the server or from synced issues in the browser.",
+    "actions": 15, "revalidations": 22, "helpers": 39, "permissions": 188, "conventionalTS": 1015, "clientdbTS": 1011
+  },
+  {
+    "feature": "Team members",
+    "note": "Removing a member still takes server code. A Server Action or a clientdb hook unassigns their issues.",
+    "actions": 17, "revalidations": 24, "helpers": 39, "permissions": 199, "conventionalTS": 1128, "clientdbTS": 1114
+  }
+]

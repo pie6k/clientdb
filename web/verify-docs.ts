@@ -36,15 +36,13 @@ try {
   assert.ok(!full.includes("<DataFlow"));
   await page.goto(origin, { waitUntil: "networkidle" });
   const checked = new Set<string>(landingCode);
-  const topics = page.getByRole("navigation", { name: /topics$/ }).getByRole("link");
-  assert.equal(await topics.count(), 9);
-  for (const topic of await topics.all()) {
-    await topic.click();
-    const blocks = await page.locator("pre.shiki").allTextContents();
-    assert.ok(blocks.length, "No rendered landing snippets");
-    for (const code of blocks) {
-      assert.ok(checked.has(code), "Landing example missing from docs:check");
-    }
+  for (const name of ["How it works", "How data stays in sync"]) {
+    const area = page.getByRole("region", { name, exact: true });
+    const next = area.getByRole("button", { name: /^Next:/ });
+    while (await next.isVisible()) await next.click();
+    const blocks = await area.locator("pre.shiki").allTextContents();
+    assert.ok(blocks.length, `No rendered examples in ${name}`);
+    for (const code of blocks) assert.ok(checked.has(code), "Landing example missing from docs:check");
   }
   for (const href of await page.locator('a[href^="/docs"]').evaluateAll((items) => items.map((item) => item.getAttribute("href")!))) {
     links.add(href);

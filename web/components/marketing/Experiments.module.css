@@ -31,9 +31,7 @@
 .window, .choices {
   min-width: 0;
   background: var(--surface);
-  border: 1px solid var(--rule);
   border-radius: 10px;
-  box-shadow: 0 2px 4px rgb(0 0 0 / 3%), 0 8px 24px rgb(0 0 0 / 3%);
 }
 
 /* Controls share the same hit area, including the native radios and row inputs. */
@@ -59,6 +57,7 @@
 .experiment button:disabled { color: var(--muted); cursor: default; }
 .experiment .primary:disabled { background: var(--hover); }
 .choices {
+  background: var(--hover);
   display: flex;
   padding: 3px;
   gap: 2px;
@@ -66,9 +65,8 @@
 }
 .choices :is(label, button) { flex: 1 1 auto; position: relative; }
 .choices :is(label:has(:checked), [aria-pressed="true"]) {
-  color: var(--accent);
-  background: var(--tint);
-  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--on-accent);
+  background: var(--accent);
 }
 .choices input, .rows input {
   position: absolute;
@@ -97,20 +95,14 @@
   color: var(--body);
   font-size: .9375rem;
 }
-.bar { border-bottom: 1px solid var(--rule); }
 .bar strong, .task strong, .copies > div > strong { color: var(--ink); font-size: 1rem; }
-.bar strong, .bar > span, .project > span, .foot > span, .label, .copies > div > strong,
+.bar strong, .bar > span, .project > span, .foot > span, .copies > div > strong,
 .trace strong, .transaction span, .outcome {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 .project { min-height: 54px; padding-top: 14px; }
-.foot {
-  border-top: 1px solid var(--rule);
-  border-radius: 0 0 9px 9px;
-  background: var(--hover);
-}
 .status, .count strong, .trace strong { color: var(--accent); }
 .count strong { font: 500 1rem/1.35 var(--mono); letter-spacing: -.04em; }
 .rows { padding-block: 2px 14px; }
@@ -137,24 +129,6 @@
   color: var(--on-accent);
 }
 .rows :checked ~ span > span { color: var(--body); text-decoration: line-through; }
-.rows small { display: block; color: var(--body); font-size: .9375rem; margin-top: 3px; }
-
-/* The two local reads share one device. */
-.local {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 36%;
-}
-.local > div { padding-block: 22px 16px; }
-.local > div + div { border-left: 1px solid var(--rule); background: var(--hover); }
-.label { color: var(--body); font-size: .9375rem; margin: 0 var(--pad) 12px; }
-.local .rows { padding: 0; }
-.local label { min-height: 72px; }
-.local .count { display: block; margin: 26px var(--pad) 0; }
-.local .count strong {
-  font-family: inherit;
-  font-size: clamp(1.25rem, 5.4cqi, 1.625rem);
-  font-weight: 560;
-}
 
 /* Two independent clients, including compact read-only copies in the SQL demo. */
 .devices, .copies { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -169,10 +143,7 @@
 .transaction {
   display: grid;
   gap: 10px;
-  background: var(--hover);
   color: var(--body);
-  border-bottom: 1px solid var(--rule);
-  border-radius: 9px 9px 0 0;
   padding: 18px var(--pad);
   font-size: .9375rem;
 }
@@ -191,14 +162,10 @@
 /* Thread coverage and loader calls. */
 .modes { justify-content: center; color: var(--body); column-gap: 16px; min-width: 0; }
 .task { min-height: 76px; }
-.task + .task { border-top: 1px solid var(--rule); }
 .task span { display: block; margin-top: 2px; }
 .task:has([aria-expanded="true"]) { background: var(--hover); }
 .task:first-child { border-radius: 9px 9px 0 0; }
 .trace {
-  border-top: 1px solid var(--rule);
-  border-radius: 0 0 9px 9px;
-  background: var(--hover);
   padding: 16px var(--pad);
   min-height: 148px;
   color: var(--body);
@@ -225,7 +192,7 @@
   .devices .count { grid-column: 2; grid-row: 1; padding-inline: 10px; }
   .devices .count strong { font-size: .9rem; }
   .devices .bar > :last-child { margin: 5px var(--pad) 5px 0; font-size: .88rem; }
-  .devices .rows, .devices .foot { grid-column: 1 / -1; border-top: 1px solid var(--rule); }
+  .devices .rows, .devices .foot { grid-column: 1 / -1; }
   .devices .rows { padding-block: 2px; }
   .devices label { min-height: 32px; padding-block: 3px; }
   [data-experiment="offline"] .devices .window:first-child label { min-height: 44px; }
@@ -242,19 +209,6 @@
 @container (width < 390px) {
   .experiment button, .choices label { padding-inline: 9px; }
   .experiment .link { padding-inline: 6px; margin-inline: -6px; }
-  .local { grid-template-columns: minmax(0, 1fr); }
-  .local > div { padding-block: 14px 8px; }
-  .local > div + div {
-    border: 0;
-    border-top: 1px solid var(--rule);
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;
-    padding-block: 14px;
-  }
-  .local .label, .local .count { margin-block: 0; }
-  .local label { min-height: 62px; }
   .copies .rows { font-size: .875rem; }
   .devices .bar > span { min-height: 24px; }
   .task { gap: 2px 8px; }
