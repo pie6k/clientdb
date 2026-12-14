@@ -45,7 +45,7 @@
   box-shadow: 0 0 0 2px var(--accent);
 }
 .slider:focus-visible, .method summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.ticks { font: .875rem/1.3 var(--mono); }
+.ticks { margin-top: 6px; font: .875rem/1.3 var(--mono); }
 .ticks span { width: 24px; text-align: center; }
 .ticks [data-selected="true"] { font-weight: 650; color: var(--accent); }
 

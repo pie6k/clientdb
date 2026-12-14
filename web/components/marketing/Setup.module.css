@@ -1,7 +1,8 @@
 .diagram { width: 100%; max-width: 470px; margin: auto; }
-.entities { display: grid; grid-template-columns: 1fr minmax(56px, 20%) 1fr; align-items: center; }
+.entities { display: grid; grid-template-columns: 1fr minmax(56px, 20%) 1fr; }
 .entity {
   display: grid;
+  align-content: start;
   gap: 8px;
   padding: 18px;
   border: 1px solid var(--rule);
@@ -16,7 +17,7 @@
 .entity strong svg, .projects li > svg { color: var(--accent); }
 .entity code { font: .91rem/1.45 var(--mono); color: var(--body); }
 .diagram[data-linked=true] .entity code:last-child { color: var(--accent); }
-.connector { position: relative; color: var(--accent); background: currentColor; height: 1px; }
+.connector { align-self: center; position: relative; color: var(--accent); background: currentColor; height: 1px; }
 .connector::before, .connector::after {
   content: "1";
   position: absolute;
@@ -27,6 +28,9 @@
 .connector::after { content: "n"; left: auto; right: 7px; }
 .diagram[data-linked=false] .connector { visibility: hidden; }
 .diagram p { margin-top: 24px; }
+@media (min-width: 801px) {
+  .diagram p { min-height: 3lh; }
+}
 .projectHeading { min-height: 54px; justify-content: space-between; }
 .projectHeading strong { font-weight: 560; font-size: 1.4rem; letter-spacing: -.03em; }
 .projects { width: 100%; max-width: 440px; justify-self: center; }

@@ -262,9 +262,13 @@ async function verifyViewport(mobile: boolean, colorScheme: "light" | "dark") {
     await press(target);
   }
   async function advance(area: Locator, id: string) {
-    await press(area.getByRole("button", { name: /^Next:/ }));
+    const next = area.getByRole("button", { name: /^Next:/ });
+    const before = await visible(next);
+    await press(next);
     assert.equal(await area.locator("[data-active=true]").getAttribute("id"), id);
     await visible(area.getByRole("heading", { level: 3 }));
+    const after = await visible(await next.isVisible() ? next : area.getByRole("link"));
+    assert.ok(Math.abs(after.y - before.y) < 16, `Navigation moved in ${id}: ${before.y} to ${after.y}`);
   }
   try {
     await page.goto(url, { waitUntil: "networkidle" });

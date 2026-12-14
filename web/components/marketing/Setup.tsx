@@ -111,7 +111,9 @@ export function Route({ prisma }: { prisma: boolean }) {
       <CodeTabs compact key={String(prisma)} label="Server code" options={[
         ["route", "Next.js"], ["engine", "Engine"], ...(prisma ? [["prisma", "Schema"]] as const : []), ["node", "Realtime"],
       ]} />
-      <p className={layout.hint}>For live updates, use a Node server that supports WebSocket upgrades.</p>
+      <p className={layout.hint}>{mode === "write" ?
+        <>HTTP sync sends queued edits with the next <code>pull</code> request.</> :
+        <>For live updates, use a Node server that supports WebSocket upgrades.</>}</p>
     </div>
     <div className={styles.request} data-experiment="route">
       <div className={styles.session}>

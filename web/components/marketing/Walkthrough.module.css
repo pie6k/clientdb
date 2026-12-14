@@ -138,6 +138,11 @@
   .hint { font-size: .92rem; margin-top: 6px; }
 }
 @media (max-width: 520px) {
+  /* Keep Next within thumb reach as the example changes, without forcing
+     expanded code or larger text to fit into a fixed-height viewport. */
+  .panel { display: flex; flex-direction: column; min-height: min(50rem, 100svh - 32px); }
+  .scene[data-active=true] { margin-bottom: auto; }
+  .scene:is([id="comparison"], [id="sql"], [id="loading"], [id="offline"]) { margin-top: auto; }
   .code pre { font-size: clamp(.75rem, 3.4vw, .875rem); }
   .tabs > [role="tablist"] { gap: 14px; }
   .tabs [role="tab"] { font-size: .88rem; }
